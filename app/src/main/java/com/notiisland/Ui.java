@@ -200,23 +200,34 @@ final class Ui {
     /** iOS/ColorOS 스타일 파란 스위치 */
     Switch makeSwitch() {
         Switch s = new Switch(c);
+        int border = dp(2);
         GradientDrawable on = new GradientDrawable();
         on.setColor(blue);
+        on.setStroke(border, dark ? 0xFF4D94FF : 0xFF0052C7);   // 켜짐: 진한 파란 테두리
         on.setCornerRadius(dp(16));
         on.setSize(dp(54), dp(32));
         GradientDrawable off = new GradientDrawable();
         off.setColor(trackOff);
+        off.setStroke(border, dark ? 0xFF5A5A5F : 0xFFC4C4CA);  // 꺼짐: 회색 테두리
         off.setCornerRadius(dp(16));
         off.setSize(dp(54), dp(32));
         StateListDrawable track = new StateListDrawable();
         track.addState(new int[]{android.R.attr.state_checked}, on);
         track.addState(new int[]{}, off);
 
-        GradientDrawable knob = new GradientDrawable();
-        knob.setShape(GradientDrawable.OVAL);
-        knob.setColor(Color.WHITE);
-        knob.setSize(dp(26), dp(26));
-        s.setThumbDrawable(new InsetDrawable(knob, dp(3)));
+        GradientDrawable knobOn = new GradientDrawable();
+        knobOn.setShape(GradientDrawable.OVAL);
+        knobOn.setColor(Color.WHITE);
+        knobOn.setSize(dp(24), dp(24));
+        GradientDrawable knobOff = new GradientDrawable();
+        knobOff.setShape(GradientDrawable.OVAL);
+        knobOff.setColor(Color.WHITE);
+        knobOff.setStroke(Math.max(1, dp(1)), dark ? 0xFF5A5A5F : 0xFFC4C4CA);
+        knobOff.setSize(dp(24), dp(24));
+        StateListDrawable knob = new StateListDrawable();
+        knob.addState(new int[]{android.R.attr.state_checked}, knobOn);
+        knob.addState(new int[]{}, knobOff);
+        s.setThumbDrawable(new InsetDrawable(knob, dp(4)));
         s.setTrackDrawable(track);
         s.setShowText(false);
         s.setSwitchMinWidth(dp(54));
