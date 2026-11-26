@@ -109,7 +109,8 @@ final class IslandController {
             island.show(item,
                     prefs.getInt("duration", 5),
                     prefs.getInt("x_offset", 0),
-                    prefs.getInt("y_offset", 0));
+                    prefs.getInt("y_offset", 0),
+                    prefs.getInt("height", 32));
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "알림 처리 오류: " + t);
         }

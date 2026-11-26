@@ -96,7 +96,8 @@ public class MainActivity extends Activity {
         rootView.addView(sw("잠금 화면에서도 표시", "on_lock", false));
         rootView.addView(sw("진행 중(상시) 알림도 표시", "ongoing", false));
         rootView.addView(seek("표시 시간", "duration", 2, 15, 5, "초"));
-        rootView.addView(seek("가로 위치 보정", "x_offset", -60, 60, 0, "dp"));
+        rootView.addView(seek("아일랜드 높이", "height", 22, 48, 32, "dp"));
+        rootView.addView(seek("가로 위치 보정", "x_offset", -100, 100, 0, "dp"));
         rootView.addView(seek("세로 위치 보정", "y_offset", -20, 40, 0, "dp"));
 
         Button test = new Button(this);

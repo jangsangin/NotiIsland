@@ -70,7 +70,7 @@ final class Island {
     private boolean expanded;
     private int generation;
     private Item cur;
-    private int durationSec = 5, xOffDp, yOffDp;
+    private int durationSec = 5, xOffDp, yOffDp, heightDp = 32;
 
     private final Runnable hideTask = this::hide;
 
@@ -81,13 +81,14 @@ final class Island {
 
     // ---------- 공개 동작 ----------
 
-    void show(Item item, int durationSec, int xOffDp, int yOffDp) {
+    void show(Item item, int durationSec, int xOffDp, int yOffDp, int heightDp) {
         try {
             ensureWindow();
             this.cur = item;
             this.durationSec = Math.max(2, durationSec);
             this.xOffDp = xOffDp;
             this.yOffDp = yOffDp;
+            this.heightDp = clamp(heightDp, 22, 48);
             expanded = false;
             buildCollapsed();
             scheduleHide(this.durationSec * 1000L);
@@ -218,26 +219,22 @@ final class Island {
 
     // ---------- 접힌 상태(알약) ----------
 
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    /**
+     * 카메라를 가운데 두고 좌우 대칭인 알약을 만든다.
+     * [아이콘 칸 | 카메라 칸 | 글자 칸] — 아이콘 칸과 글자 칸의 너비를 같게 해서
+     * 창을 가로 가운데 정렬만 해도 카메라 칸이 정확히 화면 중앙에 오게 한다.
+     */
     private void buildCollapsed() {
         Rect cut = topCutout();
-        int pillH = cut != null ? Math.max(cut.height() + dp(8), dp(30)) : dp(30);
-        int iconSize = pillH - dp(10);
-        int padSide = dp(10);
-        int camGap = cut != null ? cut.width() + dp(12) : dp(8);
-
-        LinearLayout row = new LinearLayout(wctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(padSide, 0, padSide + dp(4), 0);
-        row.setMinimumHeight(pillH);
-        row.setBackground(roundRect(pillH / 2f));
-
-        ImageView icon = new ImageView(wctx);
-        icon.setImageDrawable(cur.icon);
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(iconSize, iconSize);
-
-        View gap = new View(wctx);
-        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(camGap, 1);
+        int screenW = screenWidth();
+        int pillH = dp(heightDp);
+        int iconSize = pillH - dp(8);
+        int pad = dp(6);
+        int camGap = cut != null ? clamp(cut.width() + dp(10), dp(24), dp(56)) : dp(12);
 
         TextView tv = new TextView(wctx);
         tv.setText(summary());
@@ -245,21 +242,27 @@ final class Island {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setMaxWidth(dp(180));
+        tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
 
-        // 카메라가 화면 왼쪽 끝에 붙어 있으면 아이콘을 카메라 오른쪽에 둔다
-        int leftPart = padSide + iconSize;
-        boolean iconLeft = cut == null || cut.left - dp(6) - leftPart >= dp(4);
-        if (iconLeft) {
-            row.addView(icon, ilp);
-            row.addView(gap, glp);
-        } else {
-            row.addView(gap, glp);
-            ilp.setMarginEnd(dp(6));
-            row.addView(icon, ilp);
-        }
-        row.addView(tv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int textW = (int) Math.ceil(tv.getPaint().measureText(tv.getText().toString())) + dp(2);
+        int maxSide = Math.max(iconSize, (screenW - camGap) / 2 - pad - dp(24));
+        int side = clamp(Math.max(iconSize, textW), iconSize, Math.min(maxSide, dp(170)));
+
+        LinearLayout row = new LinearLayout(wctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(pad, 0, pad, 0);
+        row.setMinimumHeight(pillH);
+        row.setBackground(roundRect(pillH / 2f));
+
+        FrameLayout iconBox = new FrameLayout(wctx);
+        ImageView icon = new ImageView(wctx);
+        icon.setImageDrawable(cur.icon);
+        iconBox.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize,
+                Gravity.START | Gravity.CENTER_VERTICAL));
+        row.addView(iconBox, new LinearLayout.LayoutParams(side, pillH));
+        row.addView(new View(wctx), new LinearLayout.LayoutParams(camGap, 1));
+        row.addView(tv, new LinearLayout.LayoutParams(side, pillH));
 
         row.setOnClickListener(v -> expand());
         row.setOnLongClickListener(v -> {
@@ -267,19 +270,26 @@ final class Island {
             return true;
         });
 
+        // 카메라가 화면 중앙 근처면 정중앙, 아니면 카메라 중심 쪽으로 이동
+        int camOffset = 0;
+        if (cut != null && Math.abs(cut.centerX() - screenW / 2) > screenW * 0.15f) {
+            camOffset = cut.centerX() - screenW / 2;
+        }
         lp = newParams();
-        if (cut != null) {
-            lp.gravity = Gravity.TOP | Gravity.LEFT;
-            int x = iconLeft ? cut.left - dp(6) - leftPart : cut.left - dp(6) - padSide;
-            lp.x = Math.max(0, x) + dp(xOffDp);
-            lp.y = Math.max(0, cut.centerY() - pillH / 2) + dp(yOffDp);
-        } else {
-            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            lp.x = dp(xOffDp);
-            lp.y = dp(4) + dp(yOffDp);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.x = camOffset + dp(xOffDp);
+        int baseY = cut != null ? Math.max(0, cut.centerY() - pillH / 2) : dp(4);
+        lp.y = baseY + dp(yOffDp);
+
+        if (!loggedGeometry) {
+            loggedGeometry = true;
+            XposedBridge.log(HookEntry.TAG + "화면 너비=" + screenW + " 카메라=" + cut
+                    + " 알약 높이=" + pillH + " 카메라 칸=" + camGap);
         }
         attachOrUpdate(row, true);
     }
+
+    private boolean loggedGeometry;
 
     private CharSequence summary() {
         SpannableStringBuilder sb = new SpannableStringBuilder();
