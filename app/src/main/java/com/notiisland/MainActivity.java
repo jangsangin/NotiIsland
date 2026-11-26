@@ -2,278 +2,158 @@ package com.notiisland;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.content.Context;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
-import android.graphics.Color;
-import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.TextWatcher;
-import android.util.TypedValue;
-import android.view.Gravity;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.BaseAdapter;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
-import android.widget.ImageView;
+import android.provider.Settings;
 import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.SeekBar;
-import android.widget.Switch;
-import android.widget.TextView;
+import android.widget.ScrollView;
 import android.widget.Toast;
 
-import java.text.Collator;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Set;
-
-/** 모듈 설정 화면: 기능 스위치, 위치·시간 조절, 아일랜드에 띄울 앱 선택. */
+/** 메인 설정 화면 (ColorOS 설정 스타일). */
 public class MainActivity extends Activity {
 
+    private Ui ui;
     private SharedPreferences sp;
-    private boolean moduleActive;
-    private final List<AppRow> all = new ArrayList<>();
-    private final List<AppRow> shown = new ArrayList<>();
-    private AppAdapter adapter;
-    private String filter = "";
-
-    static final class AppRow {
-        String pkg;
-        CharSequence label;
-        Drawable icon;
-    }
-
-    @SuppressWarnings({"deprecation", "WorldReadableFiles"})
-    private SharedPreferences openPrefs() {
-        try {
-            // LSPosed(xposedsharedprefs)가 활성화되어 있어야 허용됨
-            SharedPreferences p = getSharedPreferences("settings", Context.MODE_WORLD_READABLE);
-            moduleActive = true;
-            return p;
-        } catch (SecurityException e) {
-            moduleActive = false;
-            return getSharedPreferences("settings", Context.MODE_PRIVATE);
-        }
-    }
-
-    private int dp(float v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
-                getResources().getDisplayMetrics()));
-    }
+    private Ui.NavRow appsRow, modeRow, listenerRow;
+    private LinearLayout drawOnlyCard;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        sp = openPrefs();
+        ui = new Ui(this);
+        sp = Prefs.get(this);
 
-        LinearLayout rootView = new LinearLayout(this);
-        rootView.setOrientation(LinearLayout.VERTICAL);
-        rootView.setPadding(dp(16), dp(16), dp(16), 0);
-        rootView.setFitsSystemWindows(true);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(page);
 
-        TextView status = new TextView(this);
-        status.setText(moduleActive
-                ? "모듈 활성화됨 · 적용 범위: 시스템 UI"
-                : "LSPosed에서 모듈이 활성화되지 않았습니다. 활성화 후 이 앱을 다시 여세요.");
-        status.setTextColor(moduleActive ? 0xFF2E9E5B : 0xFFD9534F);
-        status.setPadding(0, 0, 0, dp(8));
-        rootView.addView(status);
+        page.addView(ui.header("알림 아일랜드", null));
+        page.addView(ui.caption("v" + versionName() + " · Powered By LeSeraphim"));
 
-        rootView.addView(sw("알림 아일랜드 사용", "enabled", true));
-        rootView.addView(sw("잠금 화면에서도 표시", "on_lock", false));
-        rootView.addView(sw("진행 중(상시) 알림도 표시", "ongoing", false));
-        rootView.addView(seek("표시 시간", "duration", 2, 15, 5, "초"));
-        rootView.addView(seek("아일랜드 높이", "height", 22, 48, 32, "dp"));
-        rootView.addView(seek("가로 위치 보정", "x_offset", -100, 100, 0, "dp"));
-        rootView.addView(seek("세로 위치 보정", "y_offset", -20, 40, 0, "dp"));
+        // ---- 기능 ----
+        LinearLayout c1 = ui.card();
+        ui.addRow(c1, ui.switchRow("알림 아일랜드 켜기", null,
+                sp.getBoolean("enabled", true),
+                (b, on) -> sp.edit().putBoolean("enabled", on).apply()));
+        modeRow = ui.navRow("표시 방식", modeDesc(), null, false, v -> chooseMode());
+        ui.addRow(c1, modeRow.view);
+        appsRow = ui.navRow("아일랜드에 띄울 앱", null, "", false,
+                v -> startActivity(new Intent(this, AppPickerActivity.class)));
+        ui.addRow(c1, appsRow.view);
+        page.addView(c1);
 
-        Button test = new Button(this);
-        test.setText("테스트 알림 보내기");
-        test.setOnClickListener(v -> sendTest());
-        rootView.addView(test);
+        // ---- 권한 ----
+        page.addView(ui.section("권한"));
+        LinearLayout c2 = ui.card();
+        ui.addRow(c2, ui.navRow("LSPosed 모듈", "직접 그리는 방식(B)에 필요 · 적용 범위: 시스템 UI",
+                Prefs.moduleActive ? "활성화됨" : "꺼짐", false, v -> { }).view);
+        listenerRow = ui.navRow("알림 접근", "ColorOS 실시간 알림 방식(A)에 필요", "", false,
+                v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        ui.addRow(c2, listenerRow.view);
+        ui.addRow(c2, ui.navRow("실시간 알림 허용", "A 방식: 이 앱의 실시간 알림(Live Updates)을 켜 주세요",
+                null, false, v -> openAppNotificationSettings()).view);
+        page.addView(c2);
 
-        TextView hint = new TextView(this);
-        hint.setText("설정은 다음 알림부터 바로 적용됩니다. 처음 설치한 뒤에는 시스템 UI를 한 번 재시작하세요.");
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        hint.setPadding(0, dp(4), 0, dp(8));
-        rootView.addView(hint);
+        // ---- 표시 ----
+        page.addView(ui.section("표시"));
+        LinearLayout c3 = ui.card();
+        ui.addRow(c3, ui.switchRow("잠금 화면에서도 표시", null, sp.getBoolean("on_lock", false),
+                (b, on) -> sp.edit().putBoolean("on_lock", on).apply()));
+        ui.addRow(c3, ui.switchRow("진행 중(상시) 알림도 표시", "음악, 다운로드 같은 고정 알림",
+                sp.getBoolean("ongoing", false),
+                (b, on) -> sp.edit().putBoolean("ongoing", on).apply()));
+        ui.addRow(c3, ui.sliderRow("표시 시간", 2, 15, sp.getInt("duration", 5), "초",
+                v -> sp.edit().putInt("duration", v).apply()));
+        page.addView(c3);
 
-        EditText search = new EditText(this);
-        search.setHint("앱 검색");
-        search.setSingleLine(true);
-        search.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            public void afterTextChanged(Editable s) {
-                filter = s.toString().trim().toLowerCase(Locale.ROOT);
-                applyFilter();
-            }
-        });
-        rootView.addView(search);
+        // ---- 직접 그리기(B) 전용 ----
+        page.addView(ui.section("모양 · 위치 (직접 그리는 방식)"));
+        drawOnlyCard = ui.card();
+        ui.addRow(drawOnlyCard, ui.sliderRow("아일랜드 높이", 22, 48, sp.getInt("height", 32), "dp",
+                v -> sp.edit().putInt("height", v).apply()));
+        ui.addRow(drawOnlyCard, ui.sliderRow("가로 위치 보정", -100, 100, sp.getInt("x_offset", 0), "dp",
+                v -> sp.edit().putInt("x_offset", v).apply()));
+        ui.addRow(drawOnlyCard, ui.sliderRow("세로 위치 보정", -20, 40, sp.getInt("y_offset", 0), "dp",
+                v -> sp.edit().putInt("y_offset", v).apply()));
+        page.addView(drawOnlyCard);
 
-        ListView list = new ListView(this);
-        adapter = new AppAdapter();
-        list.setAdapter(adapter);
-        rootView.addView(list, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // ---- 테스트 ----
+        page.addView(ui.section("확인"));
+        LinearLayout c5 = ui.card();
+        ui.addRow(c5, ui.navRow("테스트 알림 보내기", "설정한 방식으로 아일랜드가 뜨는지 확인",
+                null, true, v -> sendTest()).view);
+        page.addView(c5);
+        page.addView(ui.caption("B 방식은 처음 설치한 뒤 시스템 UI를 한 번 재시작해야 합니다. 설정 변경은 다음 알림부터 바로 적용됩니다."));
+        page.addView(ui.spacer(24));
 
-        setContentView(rootView);
-        loadApps();
+        setContentView(scroll);
+        ui.setupWindow(this, scroll);
     }
 
-    // ---------- 설정 위젯 ----------
-
-    private View sw(String label, String key, boolean def) {
-        Switch s = new Switch(this);
-        s.setText(label);
-        s.setChecked(sp.getBoolean(key, def));
-        s.setPadding(0, dp(6), 0, dp(6));
-        s.setOnCheckedChangeListener((b, on) -> sp.edit().putBoolean(key, on).apply());
-        return s;
+    @Override
+    protected void onResume() {
+        super.onResume();
+        int n = Prefs.apps(this).size();
+        appsRow.value.setText(n + "개 선택됨");
+        listenerRow.value.setText(listenerGranted() ? "허용됨" : "허용 안 됨");
+        modeRow.subtitle.setText(modeDesc());
+        drawOnlyCard.setAlpha(Prefs.MODE_DRAW.equals(Prefs.mode(this)) ? 1f : 0.45f);
     }
 
-    private View seek(String label, String key, int min, int max, int def, String unit) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(4), 0, dp(4));
-        TextView t = new TextView(this);
-        int cur = sp.getInt(key, def);
-        t.setText(label + ": " + cur + unit);
-        SeekBar bar = new SeekBar(this);
-        bar.setMin(min);
-        bar.setMax(max);
-        bar.setProgress(cur);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int v, boolean user) {
-                t.setText(label + ": " + v + unit);
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {
-                sp.edit().putInt(key, s.getProgress()).apply();
-            }
-        });
-        box.addView(t);
-        box.addView(bar);
-        return box;
-    }
-
-    // ---------- 앱 목록 ----------
-
-    private Set<String> selected() {
-        return new HashSet<>(sp.getStringSet("apps", new HashSet<>()));
-    }
-
-    private void setSelected(String pkg, boolean on) {
-        Set<String> s = selected();
-        if (on) s.add(pkg); else s.remove(pkg);
-        sp.edit().putStringSet("apps", s).apply();
-    }
-
-    private void loadApps() {
-        new Thread(() -> {
-            PackageManager pm = getPackageManager();
-            Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-            List<ResolveInfo> ris = pm.queryIntentActivities(i, 0);
-            Set<String> seen = new HashSet<>();
-            List<AppRow> rows = new ArrayList<>();
-            for (ResolveInfo ri : ris) {
-                String pkg = ri.activityInfo.packageName;
-                if (!seen.add(pkg)) continue;
-                AppRow r = new AppRow();
-                r.pkg = pkg;
-                r.label = ri.loadLabel(pm);
-                r.icon = ri.loadIcon(pm);
-                rows.add(r);
-            }
-            Set<String> sel = selected();
-            Collator col = Collator.getInstance(Locale.KOREAN);
-            rows.sort((a, b) -> {
-                boolean sa = sel.contains(a.pkg), sb = sel.contains(b.pkg);
-                if (sa != sb) return sa ? -1 : 1;
-                return col.compare(a.label.toString(), b.label.toString());
-            });
-            runOnUiThread(() -> {
-                all.clear();
-                all.addAll(rows);
-                applyFilter();
-            });
-        }).start();
-    }
-
-    private void applyFilter() {
-        shown.clear();
-        for (AppRow r : all) {
-            if (filter.isEmpty()
-                    || r.label.toString().toLowerCase(Locale.ROOT).contains(filter)
-                    || r.pkg.toLowerCase(Locale.ROOT).contains(filter)) {
-                shown.add(r);
-            }
-        }
-        if (adapter != null) adapter.notifyDataSetChanged();
-    }
-
-    private final class AppAdapter extends BaseAdapter {
-        public int getCount() { return shown.size(); }
-        public Object getItem(int p) { return shown.get(p); }
-        public long getItemId(int p) { return p; }
-
-        public View getView(int pos, View cv, ViewGroup parent) {
-            LinearLayout row;
-            ImageView icon;
-            TextView name;
-            CheckBox cb;
-            if (cv == null) {
-                row = new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(6), 0, dp(6));
-                icon = new ImageView(MainActivity.this);
-                row.addView(icon, new LinearLayout.LayoutParams(dp(36), dp(36)));
-                name = new TextView(MainActivity.this);
-                name.setPadding(dp(12), 0, dp(8), 0);
-                row.addView(name, new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                cb = new CheckBox(MainActivity.this);
-                cb.setClickable(false);
-                cb.setFocusable(false);
-                row.addView(cb);
-                row.setTag(new Object[]{icon, name, cb});
-            } else {
-                row = (LinearLayout) cv;
-            }
-            Object[] h = (Object[]) row.getTag();
-            icon = (ImageView) h[0];
-            name = (TextView) h[1];
-            cb = (CheckBox) h[2];
-
-            AppRow r = shown.get(pos);
-            icon.setImageDrawable(r.icon);
-            name.setText(r.label + "\n" + r.pkg);
-            cb.setChecked(selected().contains(r.pkg));
-            final CheckBox fcb = cb;
-            row.setOnClickListener(v -> {
-                boolean on = !fcb.isChecked();
-                fcb.setChecked(on);
-                setSelected(r.pkg, on);
-            });
-            return row;
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
         }
     }
 
-    // ---------- 테스트 알림 ----------
+    private String modeDesc() {
+        return Prefs.MODE_LIVE.equals(Prefs.mode(this))
+                ? "A · ColorOS 실시간 알림에 표시"
+                : "B · 직접 그리는 아일랜드";
+    }
+
+    private void chooseMode() {
+        String[] items = {
+                "B · 직접 그리는 아일랜드 (LSPosed)",
+                "A · ColorOS 실시간 알림 (알림 접근 필요)"
+        };
+        int checked = Prefs.MODE_LIVE.equals(Prefs.mode(this)) ? 1 : 0;
+        new AlertDialog.Builder(this)
+                .setTitle("표시 방식")
+                .setSingleChoiceItems(items, checked, (d, which) -> {
+                    sp.edit().putString("mode", which == 1 ? Prefs.MODE_LIVE : Prefs.MODE_DRAW).apply();
+                    d.dismiss();
+                    onResume();
+                    if (which == 1 && !listenerGranted()) {
+                        Toast.makeText(this, "A 방식은 「알림 접근」 허용이 필요합니다", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .show();
+    }
+
+    private boolean listenerGranted() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        return nm.isNotificationListenerAccessGranted(new ComponentName(this, MirrorService.class));
+    }
+
+    private void openAppNotificationSettings() {
+        Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        startActivity(i);
+    }
 
     private void sendTest() {
         if (Build.VERSION.SDK_INT >= 33
@@ -282,7 +162,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
             return;
         }
-        setSelected(getPackageName(), true); // 테스트용으로 이 앱 자신을 목록에 추가
+        Prefs.setApp(this, getPackageName(), true); // 테스트용으로 이 앱 자신을 목록에 추가
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(
                 "test", "테스트", NotificationManager.IMPORTANCE_HIGH));
@@ -300,5 +180,6 @@ public class MainActivity extends Activity {
                 .build();
         nm.notify((int) (System.currentTimeMillis() % 100000), n);
         Toast.makeText(this, "테스트 알림을 보냈습니다", Toast.LENGTH_SHORT).show();
+        onResume();
     }
 }

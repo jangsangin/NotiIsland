@@ -70,6 +70,8 @@ final class IslandController {
         try {
             reloadPrefs();
             if (!prefs.getBoolean("enabled", true)) return;
+            // A 방식(ColorOS 실시간 알림)일 때는 모듈 앱이 처리하므로 여기서는 그리지 않음
+            if ("a".equals(prefs.getString("mode", "b"))) return;
 
             String pkg = sbn.getPackageName();
             Set<String> apps = prefs.getStringSet("apps", Collections.emptySet());
