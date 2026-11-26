@@ -1,0 +1,140 @@
+package com.notiisland;
+
+import android.app.KeyguardManager;
+import android.app.Notification;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.service.notification.StatusBarNotification;
+import android.text.TextUtils;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+
+import de.robv.android.xposed.XSharedPreferences;
+import de.robv.android.xposed.XposedBridge;
+
+/** 시스템 UI 프로세스 안에서 알림을 거르고 아일랜드에 넘긴다. */
+final class IslandController {
+    static final String MODULE_PKG = "com.notiisland";
+
+    private static Context app;
+    private static Handler main;
+    private static XSharedPreferences prefs;
+    private static Island island;
+    private static String lastId;
+    /** 같은 알림 키의 마지막 내용 — 내용이 그대로인 업데이트는 다시 띄우지 않음 */
+    private static final Map<String, String> lastContent = new HashMap<>();
+
+    private IslandController() {}
+
+    static void init(Context c) {
+        if (app != null) return;
+        Context ac = c.getApplicationContext();
+        app = ac != null ? ac : c;
+        main = new Handler(Looper.getMainLooper());
+        prefs = new XSharedPreferences(MODULE_PKG, "settings");
+        island = new Island(app, main);
+        XposedBridge.log(HookEntry.TAG + "초기화 완료, 설정 파일 읽기 가능: " + prefs.getFile().canRead());
+    }
+
+    static void onPosted(final StatusBarNotification sbn) {
+        if (main == null) return;
+        main.post(() -> handlePosted(sbn));
+    }
+
+    static void onRemoved(final StatusBarNotification sbn) {
+        if (main == null) return;
+        main.post(() -> {
+            lastContent.remove(sbn.getKey());
+            island.onRemoved(sbn.getKey());
+        });
+    }
+
+    private static void reloadPrefs() {
+        try {
+            if (prefs.hasFileChanged()) prefs.reload();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void handlePosted(StatusBarNotification sbn) {
+        try {
+            reloadPrefs();
+            if (!prefs.getBoolean("enabled", true)) return;
+
+            String pkg = sbn.getPackageName();
+            Set<String> apps = prefs.getStringSet("apps", Collections.emptySet());
+            if (apps == null || !apps.contains(pkg)) return;
+
+            Notification n = sbn.getNotification();
+            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+            boolean ongoing = (n.flags & (Notification.FLAG_ONGOING_EVENT
+                    | Notification.FLAG_FOREGROUND_SERVICE)) != 0;
+            if (ongoing && !prefs.getBoolean("ongoing", false)) return;
+
+            // 같은 이벤트가 여러 리스너로 두 번 들어오는 경우 방지
+            String id = sbn.getKey() + "|" + sbn.getPostTime();
+            if (id.equals(lastId)) return;
+            lastId = id;
+
+            Bundle ex = n.extras;
+            CharSequence title = ex.getCharSequence(Notification.EXTRA_TITLE);
+            CharSequence text = ex.getCharSequence(Notification.EXTRA_TEXT);
+            CharSequence big = ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
+            if (TextUtils.isEmpty(title) && TextUtils.isEmpty(text)) return;
+
+            String content = String.valueOf(title) + "\u0000" + text;
+            if (content.equals(lastContent.get(sbn.getKey()))) return;
+            lastContent.put(sbn.getKey(), content);
+            if (lastContent.size() > 300) lastContent.clear();
+
+            KeyguardManager km = app.getSystemService(KeyguardManager.class);
+            if (km != null && km.isKeyguardLocked() && !prefs.getBoolean("on_lock", false)) return;
+            if (app.getResources().getConfiguration().orientation
+                    == Configuration.ORIENTATION_LANDSCAPE) return;
+
+            Island.Item item = new Island.Item(
+                    sbn.getKey(), pkg, title, text,
+                    !TextUtils.isEmpty(big) ? big : text,
+                    n.contentIntent, loadIcon(pkg, n), loadLabel(pkg));
+            island.show(item,
+                    prefs.getInt("duration", 5),
+                    prefs.getInt("x_offset", 0),
+                    prefs.getInt("y_offset", 0));
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "알림 처리 오류: " + t);
+        }
+    }
+
+    private static Drawable loadIcon(String pkg, Notification n) {
+        try {
+            return app.getPackageManager().getApplicationIcon(pkg);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Icon small = n.getSmallIcon();
+            if (small != null) return small.loadDrawable(app);
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static CharSequence loadLabel(String pkg) {
+        try {
+            PackageManager pm = app.getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            return pm.getApplicationLabel(ai);
+        } catch (Throwable t) {
+            return pkg;
+        }
+    }
+}
