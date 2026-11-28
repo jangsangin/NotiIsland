@@ -3,14 +3,18 @@ package com.notiisland;
 import android.app.ActivityOptions;
 import android.app.PendingIntent;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.content.res.ColorStateList;
 import android.hardware.display.DisplayManager;
+import android.media.session.MediaController;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -25,12 +29,14 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import de.robv.android.xposed.XposedBridge;
@@ -70,12 +76,24 @@ final class Island {
         CharSequence time = "", date = "", battery = "", network = "";
     }
 
+    /** 음악 아일랜드 내용 */
+    static final class Music {
+        CharSequence title, artist, line, translation;
+        Bitmap art;
+        Drawable appIcon;
+        long position, duration;
+        boolean playing, hasLyric;
+        String pkg;
+        PendingIntent open;
+        MediaController.TransportControls controls;
+    }
+
     interface Listener {
         /** 알림 표시가 끝나 아일랜드가 비었을 때 */
         void onIdle();
     }
 
-    private static final int MODE_NONE = 0, MODE_NOTI = 1, MODE_RES = 2;
+    private static final int MODE_NONE = 0, MODE_NOTI = 1, MODE_RES = 2, MODE_MUSIC = 3;
 
     /** TYPE_NAVIGATION_BAR_PANEL — 시스템 UI의 화면 모서리 장식과 같은 층(상태 표시줄 위) */
     private static final int WINDOW_TYPE = 2024;
@@ -101,7 +119,9 @@ final class Island {
 
     private final Runnable hideTask = this::hide;
     private final Runnable collapseResTask = () -> {
-        if (mode == MODE_RES && expanded) buildResidentPill(true);
+        if (!expanded) return;
+        if (mode == MODE_RES) buildResidentPill(true);
+        else if (mode == MODE_MUSIC) buildMusicPill(true);
     };
 
     Island(Context base, Handler main, Listener listener) {
@@ -146,7 +166,7 @@ final class Island {
     /** 알림 표시 종료 → 창 제거 후 listener.onIdle() (상시 표시 복귀) */
     void hide() {
         main.removeCallbacks(hideTask);
-        if (mode == MODE_RES) return;
+        if (mode != MODE_NOTI) return;
         removeWindow(true, () -> {
             cur = null;
             mode = MODE_NONE;
@@ -201,6 +221,7 @@ final class Island {
             if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
                 if (expanded) {
                     if (mode == MODE_RES) buildResidentPill(true);
+                    else if (mode == MODE_MUSIC) buildMusicPill(true);
                     else hide();
                 }
                 return true;
@@ -563,6 +584,257 @@ final class Island {
         cardDate.setText(res.date);
         cardBattery.setText(res.battery);
         cardNet.setText(res.network);
+    }
+
+    // ---------- 음악 ----------
+
+    private ImageView musArt;
+    private TextView musText;
+    private Object shownArt;
+    private TextView cmTitle, cmArtist, cmLine, cmTrans, cmPos, cmDur;
+    private ProgressBar cmProg;
+    private ImageView cmPlay;
+
+    void showMusic(Music m) {
+        try {
+            ensureWindow();
+            mus = m;
+            if (mode == MODE_NOTI) return;
+            if (mode == MODE_MUSIC && attached) {
+                if (expanded) updateMusicCard();
+                else updateMusicPill();
+                return;
+            }
+            main.removeCallbacks(collapseResTask);
+            mode = MODE_MUSIC;
+            expanded = false;
+            buildMusicPill(true);
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "음악 표시 오류: " + t);
+        }
+    }
+
+    void hideMusic() {
+        if (mode != MODE_MUSIC) return;
+        main.removeCallbacks(collapseResTask);
+        removeWindow(true, () -> {
+            if (mode == MODE_MUSIC) mode = MODE_NONE;
+        });
+    }
+
+    boolean isShowingMusic() {
+        return mode == MODE_MUSIC;
+    }
+
+    private Music mus;
+
+    private CharSequence musicLine() {
+        if (mus.hasLyric && !TextUtils.isEmpty(mus.line)) return mus.line;
+        if (!TextUtils.isEmpty(mus.artist)) return mus.title + " - " + mus.artist;
+        return mus.title;
+    }
+
+    private void setArt(ImageView v) {
+        if (mus.art != null) v.setImageBitmap(mus.art);
+        else v.setImageDrawable(mus.appIcon);
+        shownArt = mus.art != null ? mus.art : mus.appIcon;
+    }
+
+    private void roundCorners(View v, float radius) {
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    private void buildMusicPill(boolean animate) {
+        if (mus == null) return;
+        main.removeCallbacks(collapseResTask);
+        boolean wasExpanded = expanded;
+        expanded = false;
+        Rect cut = topCutout();
+        int pillH = dp(heightDp);
+        int iconSize = pillH - dp(8);
+        int gap = camGap(cut);
+        int side = clamp(dp(140), iconSize, Math.max(iconSize, maxSide(gap)));
+
+        LinearLayout row = pillRow(pillH);
+        FrameLayout artBox = new FrameLayout(wctx);
+        musArt = new ImageView(wctx);
+        musArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        roundCorners(musArt, dp(6));
+        setArt(musArt);
+        artBox.addView(musArt, new FrameLayout.LayoutParams(iconSize, iconSize,
+                Gravity.START | Gravity.CENTER_VERTICAL));
+        row.addView(artBox, new LinearLayout.LayoutParams(side, pillH));
+        row.addView(new View(wctx), new LinearLayout.LayoutParams(gap, 1));
+
+        musText = pillText(musicLine(), Gravity.START);
+        musText.setEllipsize(TextUtils.TruncateAt.MARQUEE);
+        musText.setMarqueeRepeatLimit(-1);
+        musText.setHorizontallyScrolling(true);
+        musText.setSelected(true);
+        musText.setTextColor(mus.playing ? Color.WHITE : 0xFF9A9A9A);
+        row.addView(musText, new LinearLayout.LayoutParams(side, pillH));
+
+        row.setOnClickListener(v -> expandMusic());
+        row.setOnLongClickListener(v -> {
+            openMusic();
+            return true;
+        });
+        placePill(cut, pillH);
+        attachOrUpdate(row, animate || wasExpanded, true);
+    }
+
+    private void updateMusicPill() {
+        if (musText == null || musArt == null) {
+            buildMusicPill(false);
+            return;
+        }
+        CharSequence line = musicLine();
+        if (!TextUtils.equals(line, musText.getText())) {
+            musText.setText(line);
+            musText.setSelected(true);
+            musText.setAlpha(0.3f);
+            musText.animate().alpha(1f).setDuration(220).start();
+        }
+        musText.setTextColor(mus.playing ? Color.WHITE : 0xFF9A9A9A);
+        Object art = mus.art != null ? mus.art : mus.appIcon;
+        if (art != shownArt) setArt(musArt);
+    }
+
+    private ImageView ctlButton(int res, Runnable action) {
+        ImageView b = new ImageView(wctx);
+        b.setImageResource(res);
+        b.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        b.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        b.setPadding(dp(6), dp(6), dp(6), dp(6));
+        b.setOnClickListener(v -> {
+            try {
+                action.run();
+            } catch (Throwable ignored) {
+            }
+            main.removeCallbacks(collapseResTask);
+            main.postDelayed(collapseResTask, 10_000);
+        });
+        return b;
+    }
+
+    private void expandMusic() {
+        if (mus == null) return;
+        expanded = true;
+        int[] g = cardGeometry();
+        LinearLayout card = cardBase(g[1]);
+
+        LinearLayout header = new LinearLayout(wctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView art = new ImageView(wctx);
+        art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        roundCorners(art, dp(10));
+        setArt(art);
+        header.addView(art, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        LinearLayout titles = new LinearLayout(wctx);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(dp(14), 0, 0, 0);
+        cmTitle = text(mus.title, 16f, Color.WHITE, true, 1);
+        cmArtist = text(mus.artist, 13f, 0xFFAAAAAA, false, 1);
+        titles.addView(cmTitle);
+        titles.addView(cmArtist);
+        header.addView(titles, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.setOnClickListener(v -> openMusic());
+        card.addView(header);
+
+        cmLine = text(mus.hasLyric ? mus.line : "", 15f, Color.WHITE, false, 2);
+        cmLine.setPadding(0, dp(12), 0, 0);
+        cmTrans = text(mus.translation, 13f, 0xFFAAAAAA, false, 2);
+        card.addView(cmLine);
+        card.addView(cmTrans);
+        cmLine.setVisibility(mus.hasLyric ? View.VISIBLE : View.GONE);
+        cmTrans.setVisibility(TextUtils.isEmpty(mus.translation) ? View.GONE : View.VISIBLE);
+
+        cmProg = new ProgressBar(wctx, null, android.R.attr.progressBarStyleHorizontal);
+        cmProg.setMax(1000);
+        cmProg.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
+        cmProg.setProgressBackgroundTintList(ColorStateList.valueOf(0x44FFFFFF));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
+        plp.topMargin = dp(14);
+        card.addView(cmProg, plp);
+
+        LinearLayout times = new LinearLayout(wctx);
+        times.setOrientation(LinearLayout.HORIZONTAL);
+        times.setPadding(0, dp(4), 0, 0);
+        cmPos = text("", 11.5f, 0xFFAAAAAA, false, 1);
+        cmDur = text("", 11.5f, 0xFFAAAAAA, false, 1);
+        cmDur.setGravity(Gravity.END);
+        times.addView(cmPos, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        times.addView(cmDur, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(times);
+
+        LinearLayout ctl = new LinearLayout(wctx);
+        ctl.setOrientation(LinearLayout.HORIZONTAL);
+        ctl.setGravity(Gravity.CENTER);
+        ctl.setPadding(0, dp(6), 0, 0);
+        ctl.addView(ctlButton(android.R.drawable.ic_media_previous,
+                () -> mus.controls.skipToPrevious()), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        cmPlay = ctlButton(android.R.drawable.ic_media_pause, () -> {
+            if (mus.playing) mus.controls.pause();
+            else mus.controls.play();
+        });
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(dp(56), dp(56));
+        pl.setMargins(dp(28), 0, dp(28), 0);
+        ctl.addView(cmPlay, pl);
+        ctl.addView(ctlButton(android.R.drawable.ic_media_next,
+                () -> mus.controls.skipToNext()), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        card.addView(ctl);
+
+        updateMusicCard();
+        placeCard(g[0]);
+        attachOrUpdate(card, true, false);
+        main.removeCallbacks(collapseResTask);
+        main.postDelayed(collapseResTask, 10_000);
+    }
+
+    private static String mmss(long ms) {
+        long s = Math.max(0, ms / 1000);
+        return (s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
+    }
+
+    private void updateMusicCard() {
+        if (cmTitle == null || mus == null) return;
+        cmTitle.setText(mus.title);
+        cmArtist.setText(mus.artist);
+        cmLine.setText(mus.hasLyric ? mus.line : "");
+        cmLine.setVisibility(mus.hasLyric ? View.VISIBLE : View.GONE);
+        cmTrans.setText(mus.translation);
+        cmTrans.setVisibility(TextUtils.isEmpty(mus.translation) ? View.GONE : View.VISIBLE);
+        cmProg.setProgress(mus.duration > 0 ? (int) (mus.position * 1000 / mus.duration) : 0);
+        cmPos.setText(mmss(mus.position));
+        cmDur.setText(mus.duration > 0 ? mmss(mus.duration) : "");
+        cmPlay.setImageResource(mus.playing ? android.R.drawable.ic_media_pause
+                : android.R.drawable.ic_media_play);
+    }
+
+    private void openMusic() {
+        if (mus == null || mus.open == null) return;
+        if (expanded) buildMusicPill(true);
+        try {
+            Bundle opts = null;
+            if (Build.VERSION.SDK_INT >= 34) {
+                ActivityOptions o = ActivityOptions.makeBasic();
+                o.setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                opts = o.toBundle();
+            }
+            mus.open.send(base, 0, null, null, null, null, opts);
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "음악 앱 열기 실패: " + t);
+        }
     }
 
     // ---------- 공통 부품 ----------

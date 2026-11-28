@@ -32,3 +32,6 @@ git push -u origin main
   - `프레임워크 알림 핸들러 후킹 완료` → 알림 감지는 정상
   - `설정 파일 읽기 가능: false` → 모듈 활성화 후 앱을 한 번 열어 설정을 바꿔 보세요
 - 위치가 어긋나면 앱의 「가로/세로 위치 보정」으로 맞추세요.
+
+## 사용한 오픈소스
+- [SuperLyricApi](https://github.com/HChenX/SuperLyricApi) — 가사 수신, GNU LGPL 2.1

@@ -46,7 +46,7 @@ final class IslandController {
         island = new Island(app, main, () -> {
             if (resident != null) resident.refreshNow();
         });
-        resident = new ResidentTicker(app, main, prefs, island);
+        resident = new ResidentTicker(app, main, prefs, island, new MusicWatcher(app, main));
         try {
             resident.start();
         } catch (Throwable t) {

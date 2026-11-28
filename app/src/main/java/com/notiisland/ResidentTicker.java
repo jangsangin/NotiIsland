@@ -34,6 +34,8 @@ final class ResidentTicker {
     private final Handler main;
     private final XSharedPreferences prefs;
     private final Island island;
+    private final MusicWatcher music;
+    private boolean fast;
 
     private boolean screenOn = true;
     private int level = -1, temp10 = 0, plugged = 0, status = 0;
@@ -48,15 +50,17 @@ final class ResidentTicker {
             } catch (Throwable t) {
                 XposedBridge.log(HookEntry.TAG + "상시 갱신 오류: " + t);
             }
-            if (screenOn) main.postDelayed(this, 1000);
+            if (screenOn) main.postDelayed(this, fast ? 250 : 1000);
         }
     };
 
-    ResidentTicker(Context ctx, Handler main, XSharedPreferences prefs, Island island) {
+    ResidentTicker(Context ctx, Handler main, XSharedPreferences prefs, Island island,
+                   MusicWatcher music) {
         this.ctx = ctx;
         this.main = main;
         this.prefs = prefs;
         this.island = island;
+        this.music = music;
     }
 
     void start() {
@@ -76,6 +80,7 @@ final class ResidentTicker {
                     screenOn = false;
                     main.removeCallbacks(tick);
                     island.hideResident();
+                    island.hideMusic();
                 } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
                     if (!screenOn) {
                         screenOn = true;
@@ -88,6 +93,8 @@ final class ResidentTicker {
                 }
             }
         }, f, null, main, Context.RECEIVER_EXPORTED);
+
+        if (music != null) music.start(this::refreshNow);
 
         PowerManager pm = ctx.getSystemService(PowerManager.class);
         screenOn = pm == null || pm.isInteractive();
@@ -137,17 +144,35 @@ final class ResidentTicker {
             if (prefs.hasFileChanged()) prefs.reload();
         } catch (Throwable ignored) {
         }
-        boolean want = prefs.getBoolean("enabled", true)
-                && prefs.getBoolean("res_enabled", false)
-                && !"a".equals(prefs.getString("mode", "b"));
-        if (want && prefs.getBoolean("res_charging_only", false) && !charging()) want = false;
-        if (want && ctx.getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_LANDSCAPE) want = false;
-        if (want) {
+        // 공통 조건: 모듈 켜짐, B 방식, 세로 화면, 잠금 화면 허용
+        boolean base = prefs.getBoolean("enabled", true)
+                && !"a".equals(prefs.getString("mode", "b"))
+                && ctx.getResources().getConfiguration().orientation
+                != Configuration.ORIENTATION_LANDSCAPE;
+        if (base) {
             KeyguardManager km = ctx.getSystemService(KeyguardManager.class);
-            if (km != null && km.isKeyguardLocked() && !prefs.getBoolean("on_lock", false)) want = false;
+            if (km != null && km.isKeyguardLocked() && !prefs.getBoolean("on_lock", false)) base = false;
         }
+        island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
+                prefs.getInt("height", 32));
+
+        // 1순위(알림 다음): 음악
+        Island.Music m = null;
+        if (base && music != null && prefs.getBoolean("music_enabled", false)) {
+            m = music.snapshot(prefs.getBoolean("lyric_enabled", true),
+                    prefs.getBoolean("lyric_translation", false));
+        }
+        fast = m != null;
+        if (m != null) {
+            island.showMusic(m);
+            return;
+        }
+
+        // 2순위: 상시 정보
+        boolean want = base && prefs.getBoolean("res_enabled", false);
+        if (want && prefs.getBoolean("res_charging_only", false) && !charging()) want = false;
         if (!want) {
+            island.hideMusic();
             island.hideResident();
             return;
         }
@@ -177,8 +202,6 @@ final class ResidentTicker {
         r.battery = b;
         r.network = "네트워크 ↓ " + speed(rxSpeed) + "  ↑ " + speed(txSpeed);
 
-        island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
-                prefs.getInt("height", 32));
         island.showResident(r); // 알림이 떠 있는 동안에는 내용만 기억했다가 끝나면 표시
     }
 

@@ -24,7 +24,7 @@ public class MainActivity extends Activity {
     private Ui ui;
     private SharedPreferences sp;
     private Ui.NavRow appsRow, modeRow, listenerRow;
-    private LinearLayout drawOnlyCard, residentCard;
+    private LinearLayout drawOnlyCard, residentCard, musicCard;
     private Ui.NavRow resLeftRow, resRightRow;
 
     private static final String[] RES_KEYS = {"time", "date", "battery", "net", "none"};
@@ -73,6 +73,22 @@ public class MainActivity extends Activity {
                 (b, on) -> sp.edit().putBoolean("res_charging_only", on).apply()));
         page.addView(residentCard);
         page.addView(ui.caption("상시 아일랜드를 누르면 시간·배터리·네트워크 상세 카드가 펼쳐집니다. 알림이 오면 알림이 먼저 보이고 끝나면 다시 돌아옵니다."));
+
+        // ---- 음악과 가사 ----
+        page.addView(ui.section("음악과 가사"));
+        musicCard = ui.card();
+        ui.addRow(musicCard, ui.switchRow("음악 아일랜드 켜기",
+                "재생 중인 곡의 커버와 가사를 아일랜드에 표시 (B 방식)",
+                sp.getBoolean("music_enabled", false),
+                (b, on) -> sp.edit().putBoolean("music_enabled", on).apply()));
+        ui.addRow(musicCard, ui.switchRow("가사 표시", "SuperLyric 모듈이 보내는 가사를 표시",
+                sp.getBoolean("lyric_enabled", true),
+                (b, on) -> sp.edit().putBoolean("lyric_enabled", on).apply()));
+        ui.addRow(musicCard, ui.switchRow("번역 함께 표시", "펼친 카드에서 가사 번역을 아래에 표시",
+                sp.getBoolean("lyric_translation", false),
+                (b, on) -> sp.edit().putBoolean("lyric_translation", on).apply()));
+        page.addView(musicCard);
+        page.addView(ui.caption("가사는 SuperLyric(LSPosed 모듈)을 설치하고 사용하는 음악 앱과 시스템 프레임워크를 적용 범위에 체크해야 받을 수 있습니다. 가사가 없으면 곡명 - 가수가 흐르듯 표시됩니다. 우선순위: 알림 > 음악 > 상시 정보."));
 
         // ---- 권한 ----
         page.addView(ui.section("권한"));
@@ -132,6 +148,7 @@ public class MainActivity extends Activity {
         boolean draw = Prefs.MODE_DRAW.equals(Prefs.mode(this));
         drawOnlyCard.setAlpha(draw ? 1f : 0.45f);
         residentCard.setAlpha(draw ? 1f : 0.45f);
+        musicCard.setAlpha(draw ? 1f : 0.45f);
         resLeftRow.value.setText(resName(sp.getString("res_left", "time")));
         resRightRow.value.setText(resName(sp.getString("res_right", "battery")));
     }
