@@ -29,6 +29,9 @@ public class PageActivity extends Activity {
     private SharedPreferences sp;
     private LinearLayout page;
     private final List<Runnable> onResumeHooks = new ArrayList<>();
+    /** 스위치 키 → 그 값에 따라 흐려지는 항목들 */
+    private final java.util.Map<String, List<java.util.function.Consumer<Boolean>>> watchers = new java.util.HashMap<>();
+    private String pageId;
     private static final int REQ_BG = 7;
 
     // 상시/충전 아일랜드 글자 항목
@@ -52,6 +55,7 @@ public class PageActivity extends Activity {
 
         String id = getIntent().getStringExtra("page");
         if (id == null) id = "general";
+        pageId = id;
         switch (id) {
             case "music": buildMusic(); break;
             case "noti": buildNoti(); break;
@@ -79,7 +83,25 @@ public class PageActivity extends Activity {
     // ---------- 공통 헬퍼 ----------
 
     private void title(String t) {
-        page.addView(ui.header(t, this::finish));
+        String help = HELP.get(pageId);
+        page.addView(ui.header(t, this::finish, help == null ? null : () ->
+                new AlertDialog.Builder(this).setTitle(t).setMessage(help)
+                        .setPositiveButton("확인", null).show()));
+    }
+
+    private static final java.util.Map<String, String> HELP = new java.util.HashMap<>();
+    static {
+        HELP.put("rules", "스타 아일랜드가 언제 보이고 숨는지 정합니다.\n\n"
+                + "• 알림 센터·제어 센터 숨기기: 위에서 끌어내리는 동안 아일랜드를 감춥니다.\n"
+                + "• 출처 앱 숨기기: 알림을 보낸 앱이나 재생 중인 음악 앱을 열어 둔 상태면 그 내용은 표시하지 않습니다.\n"
+                + "• 상태 표시줄 아이콘 피하기: 시계·알림 아이콘·배터리와 겹치지 않도록 메인 아일랜드 길이를 줄입니다.\n"
+                + "• 긴 변을 밀어 내용 전환: 음악과 상시(스타·충전) 내용이 함께 있을 때 좌우로 밀어 바꿉니다.\n"
+                + "• 카드를 화면 안쪽으로 밀기: 펼친 카드를 아래로 밀면 앱을 팝업 창으로 엽니다.");
+        HELP.put("face", "잠금 화면에서 얼굴 인식으로 잠금을 해제할 때 아일랜드에 인식 과정을 보여 줍니다.\n\n"
+                + "시스템의 얼굴 인식 결과(인식 중·성공·실패)를 그대로 받아 표시만 하며, 잠금 해제 자체에는 관여하지 않습니다. "
+                + "기기의 얼굴 인식 방식에 따라 일부 단계가 표시되지 않을 수 있습니다.");
+        HELP.put("look", "메인 아일랜드와 확장 카드의 색·모양·테두리를 정합니다.");
+        HELP.put("layout", "아일랜드의 크기·간격·위치와 애니메이션을 정합니다.");
     }
 
     private LinearLayout card(String section) {
@@ -91,8 +113,34 @@ public class PageActivity extends Activity {
     }
 
     private void sw(LinearLayout c, String title, String sub, String key, boolean def) {
-        ui.addRow(c, ui.switchRow(title, sub, sp.getBoolean(key, def),
-                (b, on) -> sp.edit().putBoolean(key, on).apply()));
+        ui.addRow(c, ui.switchRow(title, sub, sp.getBoolean(key, def), (b, on) -> {
+            sp.edit().putBoolean(key, on).apply();
+            List<java.util.function.Consumer<Boolean>> w = watchers.get(key);
+            if (w != null) for (java.util.function.Consumer<Boolean> f : w) f.accept(on);
+        }));
+    }
+
+    private void watch(String key, boolean def, java.util.function.Consumer<Boolean> f) {
+        watchers.computeIfAbsent(key, k -> new ArrayList<>()).add(f);
+        f.accept(sp.getBoolean(key, def));
+    }
+
+    /** depKey 스위치가 꺼져 있으면 흐리게 하고 이유(note)를 부제로 표시 */
+    private void swDep(LinearLayout c, String title, String key, boolean def,
+                       String depKey, boolean depDef, String note) {
+        Ui.SwitchRow r = ui.switchRowEx(title, null, sp.getBoolean(key, def),
+                (b, on) -> sp.edit().putBoolean(key, on).apply());
+        ui.addRow(c, r.view);
+        watch(depKey, depDef, on -> {
+            Ui.setRowEnabled(r.view, on);
+            r.subtitle.setText(note);
+            r.subtitle.setVisibility(on ? android.view.View.GONE : android.view.View.VISIBLE);
+        });
+    }
+
+    /** depKey 스위치가 꺼져 있으면 흐리게 (앱 선택 행 등) */
+    private void dep(android.view.View row, String depKey, boolean depDef) {
+        watch(depKey, depDef, on -> Ui.setRowEnabled(row, on));
     }
 
     private void slider(LinearLayout c, String title, int min, int max, String key, int def, String unit) {
@@ -160,7 +208,8 @@ public class PageActivity extends Activity {
         sw(cov, "음악 진행 링", "메인 아일랜드 테두리를 따라 재생 진행률 표시", "music_ring", false);
 
         LinearLayout etc = card(null);
-        slider(etc, "음악 종료 후 머무르기", 0, 120, "music_linger", 60, "초");
+        slider(etc, "음악 종료 후 머무는 시간", 0, 120, "music_linger", 60, "초");
+        page.addView(ui.caption("표시 규칙의 「음악 종료 후 머무르기」가 켜져 있을 때 적용됩니다."));
 
         resetRow("music_enabled", "lyric_enabled", "lyric_lang", "lyric_speed_pct", "src_superlyric",
                 "lyric_main", "lyric_fallback", "lyric_card", "cover_card_bg", "cover_shape",
@@ -185,7 +234,6 @@ public class PageActivity extends Activity {
 
         LinearLayout exp = card("확장 카드");
         apps(exp, "첫 알림 자동 펼치기", "선택한 앱의 첫 알림은 카드로 바로 펼침", "apps_autoexpand", null);
-        slider(exp, "카드 자동 접힘 대기 시간", 3, 30, "card_timeout", 8, "초");
 
         LinearLayout show = card("알림 표시");
         sw(show, "시스템 배너 차단", "아일랜드에 표시한 알림은 상단 팝업 배너를 띄우지 않음", "block_banner", false);
@@ -199,7 +247,7 @@ public class PageActivity extends Activity {
         sw(otp, "인증번호 복사 후 읽음으로 표시", null, "otp_mark_read", false);
         sw(otp, "인증번호 복사 후 알림 지우기", null, "otp_clear", false);
 
-        resetRow("noti_enabled", "duration", "noti_hide_after", "card_timeout", "block_banner",
+        resetRow("noti_enabled", "duration", "noti_hide_after", "block_banner",
                 "clear_after_open", "otp_enabled", "otp_mark_read", "otp_clear");
     }
 
@@ -266,8 +314,24 @@ public class PageActivity extends Activity {
 
     private void buildFace() {
         title("얼굴 인식 아일랜드");
-        LinearLayout c = card(null);
-        c.addView(ui.pending("잠금 화면 얼굴 잠금 해제 때 아일랜드가 카드로 펼쳐지며 인식 애니메이션을 재생하는 기능입니다. 다음 업데이트에서 추가됩니다."));
+        LinearLayout top = card(null);
+        sw(top, "얼굴 인식 아일랜드", "잠금 화면 얼굴 인식 과정을 아일랜드에 표시", "face_enabled", false);
+
+        LinearLayout st = card("표시 단계");
+        swDep(st, "인식 중 애니메이션", "face_scan", true, "face_enabled", false, "「얼굴 인식 아일랜드」가 꺼져 있음");
+        swDep(st, "잠금 해제 성공 표시", "face_ok", true, "face_enabled", false, "「얼굴 인식 아일랜드」가 꺼져 있음");
+        swDep(st, "인식 실패 표시", "face_fail", true, "face_enabled", false, "「얼굴 인식 아일랜드」가 꺼져 있음");
+
+        LinearLayout look = card("모양과 동작");
+        sw(look, "상태 글자 표시", "「얼굴 인식 중」「잠금 해제됨」 등", "face_text", true);
+        sw(look, "실패하면 흔들기", null, "face_shake", true);
+        choice(look, "성공 표시 색상", null, new String[]{"초록", "파랑", "흰색"},
+                new String[]{"green", "blue", "white"}, "face_color", "green");
+        slider(look, "잠금 해제 후 머무는 시간", 0, 3000, "face_hold", 900, "ms");
+
+        page.addView(ui.caption("얼굴 인식은 잠금 화면에서 일어나므로 「표시 규칙 › 잠금 화면 표시」와 관계없이 표시됩니다. 처음 켠 뒤에는 시스템 UI를 재시작하세요."));
+        resetRow("face_enabled", "face_scan", "face_ok", "face_fail", "face_text", "face_shake",
+                "face_color", "face_hold");
     }
 
     private void buildWeather() {
@@ -419,8 +483,62 @@ public class PageActivity extends Activity {
         title("표시 규칙");
         LinearLayout c = card("표시 상황");
         sw(c, "잠금 화면 표시", null, "on_lock", false);
-        sw(c, "가로 화면 표시", null, "show_landscape", false);
-        resetRow("on_lock", "show_landscape");
+        sw(c, "AOD 표시", null, "on_aod", false);
+        sw(c, "알림 센터나 제어 센터를 열면 스타 아일랜드 숨기기", null, "hide_on_shade", true);
+        sw(c, "출처 앱을 열면 해당 앱 내용 숨기기", null, "hide_source_fg", true);
+
+        LinearLayout land = card("가로 화면");
+        sw(land, "가로 화면 표시", null, "show_landscape", false);
+        sw(land, "가로 화면에서 상태 표시줄 따라가기", null, "land_follow_sb", false);
+        swDep(land, "상태 표시줄이 숨겨져도 스타 아일랜드 표시", "land_show_hidden", true,
+                "land_follow_sb", false, "「가로 화면에서 상태 표시줄 따라가기」가 켜져 있지 않음");
+        sw(land, "가로 화면에서 눌러서 카드 펼치기 금지", null, "land_no_expand", false);
+
+        LinearLayout avoid = card("상태 표시줄 피하기");
+        sw(avoid, "상태 표시줄 아이콘 피하기", null, "avoid_sb_icons", true);
+
+        LinearLayout sb = card("스타 아일랜드 표시 중 숨길 상태 표시줄 항목");
+        sw(sb, "알림 아이콘", null, "sb_hide_noti", false);
+        sw(sb, "상태 표시줄 시간", null, "sb_hide_clock", false);
+        sw(sb, "오른쪽 상태 아이콘", null, "sb_hide_right", false);
+
+        LinearLayout sub = card("서브 아일랜드");
+        choice(sub, "서브 아일랜드 표시", null, new String[]{"모두 표시", "음악만", "상시 내용만", "표시 안 함"},
+                new String[]{"all", "music", "res", "none"}, "sub_show", "all");
+
+        LinearLayout cd = card("확장 카드");
+        sw(cd, "앱 출처 표시", null, "card_source", false);
+        slider(cd, "카드 자동 접힘 대기 시간", 3, 30, "card_timeout", 5, "초");
+        sw(cd, "카드를 화면 안쪽으로 밀면 팝업 창 열기", null, "card_swipe_popup", true);
+
+        LinearLayout keep = card("메인 아일랜드 유지 및 숨김");
+        sw(keep, "오래 조작하지 않으면 메인 아일랜드 내용 숨기기", null, "idle_hide", false);
+        Ui.NavRow ex = ui.appsRow(this, "자동 숨김에서 제외할 앱", null, "apps_idle_exclude");
+        onResumeHooks.add(() -> {
+            int n = Prefs.apps(this, "apps_idle_exclude").size();
+            ex.value.setText(n == 0 ? "선택 안 함" : n + "개");
+        });
+        ui.addRow(keep, ex.view);
+        dep(ex.view, "idle_hide", false);
+        sw(keep, "음악 종료 후 머무르기", null, "music_stay", false);
+
+        LinearLayout ges = card("메인 아일랜드 제스처");
+        sw(ges, "메인 아일랜드 긴 변을 밀어 내용 전환", null, "swipe_switch", false);
+        sw(ges, "메인 아일랜드를 길게 눌러 해당 앱 열기", null, "long_press_open", false);
+
+        LinearLayout game = card("게임 중 표시");
+        sw(game, "스타 아일랜드 게임 모드", null, "game_mode", false);
+        Ui.NavRow gp = ui.appsRow(this, "게임 모드 앱 선택", null, "apps_game");
+        onResumeHooks.add(() -> {
+            int n = Prefs.apps(this, "apps_game").size();
+            gp.value.setText(n == 0 ? "선택 안 함" : n + "개");
+        });
+        ui.addRow(game, gp.view);
+
+        resetRow("on_lock", "on_aod", "hide_on_shade", "hide_source_fg", "show_landscape", "land_follow_sb",
+                "land_show_hidden", "land_no_expand", "avoid_sb_icons", "sb_hide_noti", "sb_hide_clock",
+                "sb_hide_right", "sub_show", "card_source", "card_timeout", "card_swipe_popup", "idle_hide",
+                "music_stay", "swipe_switch", "long_press_open", "game_mode");
     }
 
     // ---------- 모듈 · 권한 · 표시 방식 ----------

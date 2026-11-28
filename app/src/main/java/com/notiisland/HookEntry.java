@@ -33,6 +33,180 @@ public class HookEntry implements IXposedHookLoadPackage {
 
         if (!hookFrameworkHandler()) hookSystemUiListener(lp.classLoader);
         hookHeadsUp(lp.classLoader);
+        hookStatusBar(lp.classLoader);
+        hookShade(lp.classLoader);
+        hookFace(lp.classLoader);
+    }
+
+    // ------------------------------------------------------------ 상태 표시줄 뷰
+
+    private void hookStatusBar(ClassLoader cl) {
+        try {
+            Class<?> c = XposedHelpers.findClass("com.android.systemui.statusbar.phone.PhoneStatusBarView", cl);
+            XposedBridge.hookAllMethods(c, "onFinishInflate", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    IslandController.onStatusBarView((android.view.View) param.thisObject);
+                }
+            });
+            XposedBridge.hookAllMethods(c, "onAttachedToWindow", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (IslandController.sbRoot != param.thisObject) {
+                        IslandController.onStatusBarView((android.view.View) param.thisObject);
+                    }
+                }
+            });
+            XposedBridge.log(TAG + "상태 표시줄 후킹 완료");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "상태 표시줄 후킹 실패 (아이콘 피하기/숨기기 사용 불가): " + t);
+        }
+    }
+
+    // ------------------------------------------------------------ 알림 센터 펼침
+
+    private static float fractionOf(Object[] args) {
+        if (args == null) return -1;
+        for (Object a : args) {
+            if (a instanceof Float) return (Float) a;
+            if (a != null) {
+                try {
+                    Object f = XposedHelpers.callMethod(a, "getFraction");
+                    if (f instanceof Float) return (Float) f;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return -1;
+    }
+
+    private void hookShade(ClassLoader cl) {
+        StringBuilder ok = new StringBuilder();
+        try {
+            Class<?> c = XposedHelpers.findClass("com.android.systemui.shade.ShadeExpansionStateManager", cl);
+            if (!XposedBridge.hookAllMethods(c, "onPanelExpansionChanged", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    float f = fractionOf(param.args);
+                    if (f >= 0) IslandController.onShadeFraction(f);
+                }
+            }).isEmpty()) ok.append("ShadeExpansionStateManager ");
+        } catch (Throwable ignored) {
+        }
+        String[] panels = {"com.android.systemui.shade.NotificationPanelViewController",
+                "com.android.systemui.statusbar.phone.NotificationPanelViewController"};
+        for (String name : panels) {
+            try {
+                Class<?> c = XposedHelpers.findClass(name, cl);
+                XC_MethodHook h = new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            Object f = XposedHelpers.callMethod(param.thisObject, "getExpandedFraction");
+                            if (f instanceof Float) IslandController.onShadeFraction((Float) f);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                };
+                int n = XposedBridge.hookAllMethods(c, "setExpandedHeightInternal", h).size()
+                        + XposedBridge.hookAllMethods(c, "setExpandedFraction", h).size();
+                if (n > 0) ok.append(c.getSimpleName()).append(' ');
+            } catch (Throwable ignored) {
+            }
+        }
+        XposedBridge.log(TAG + (ok.length() > 0 ? "알림 센터 펼침 후킹: " + ok
+                : "알림 센터 펼침 후킹 대상을 찾지 못함 (알림 센터 열 때 숨기기 사용 불가)"));
+    }
+
+    // ------------------------------------------------------------ 얼굴 인식
+
+    private static final java.util.Set<Class<?>> faceCallbackHooked =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    private void hookFace(ClassLoader cl) {
+        StringBuilder ok = new StringBuilder();
+        // 1) 프레임워크 FaceManager.authenticate → 넘겨진 콜백 클래스를 후킹
+        try {
+            Class<?> fm = XposedHelpers.findClass("android.hardware.face.FaceManager", null);
+            final Class<?> cbBase = XposedHelpers.findClass(
+                    "android.hardware.face.FaceManager$AuthenticationCallback", null);
+            if (!XposedBridge.hookAllMethods(fm, "authenticate", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    for (Object a : param.args) {
+                        if (a != null && cbBase.isInstance(a)) {
+                            hookFaceCallback(a.getClass(), cbBase);
+                            IslandController.onFace(0);
+                            return;
+                        }
+                    }
+                }
+            }).isEmpty()) ok.append("FaceManager ");
+        } catch (Throwable ignored) {
+        }
+        // 2) 잠금 화면 KeyguardUpdateMonitor 의 얼굴 처리 함수
+        try {
+            Class<?> kum = XposedHelpers.findClass("com.android.keyguard.KeyguardUpdateMonitor", cl);
+            int n = 0;
+            for (java.lang.reflect.Method m : kum.getDeclaredMethods()) {
+                String nm = m.getName();
+                final int st;
+                if (nm.equals("handleFaceAuthenticated")) st = 1;
+                else if (nm.equals("handleFaceAuthFailed")) st = 2;
+                else if (nm.equals("handleFaceAcquired")) st = 0;
+                else if (nm.equals("handleFaceError")) st = -1;
+                else continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        IslandController.onFace(st == -1 ? errorState(param.args) : st);
+                    }
+                });
+                n++;
+            }
+            if (n > 0) ok.append("KeyguardUpdateMonitor(").append(n).append(") ");
+        } catch (Throwable ignored) {
+        }
+        XposedBridge.log(TAG + (ok.length() > 0 ? "얼굴 인식 후킹: " + ok
+                : "얼굴 인식 후킹 대상을 찾지 못함"));
+    }
+
+    /** 얼굴 오류 코드: 잠김(7, 9)은 실패로, 나머지(취소 5 등)는 중단으로 */
+    private static int errorState(Object[] args) {
+        if (args != null) {
+            for (Object a : args) {
+                if (a instanceof Integer) {
+                    int code = (Integer) a;
+                    return code == 7 || code == 9 ? 2 : -1;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static void hookFaceCallback(Class<?> c, Class<?> base) {
+        for (Class<?> k = c; k != null && k != base && k != Object.class; k = k.getSuperclass()) {
+            if (!faceCallbackHooked.add(k)) return;
+            for (java.lang.reflect.Method m : k.getDeclaredMethods()) {
+                final int st;
+                switch (m.getName()) {
+                    case "onAuthenticationSucceeded": st = 1; break;
+                    case "onAuthenticationFailed": st = 2; break;
+                    case "onAuthenticationError": st = -1; break;
+                    default: continue;
+                }
+                try {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            IslandController.onFace(st == -1 ? errorState(param.args) : st);
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+            XposedBridge.log(TAG + "얼굴 인식 콜백 후킹: " + k.getName());
+        }
     }
 
     /** 시스템 배너 차단: 상단 팝업(헤즈업) 여부를 정하는 시스템 UI 함수를 가로챈다 */

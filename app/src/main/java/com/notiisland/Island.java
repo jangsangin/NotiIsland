@@ -36,6 +36,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
@@ -113,9 +114,27 @@ final class Island {
 
         default void onOtpCopied(Item item) {
         }
+
+        /** 아일랜드를 만졌을 때 (자동 숨김 시간 초기화) */
+        default void onTouched() {
+        }
+
+        /** 메인 아일랜드 긴 변을 좌우로 밀었을 때 */
+        default void onSwipeSwitch() {
+        }
+
+        /** 아일랜드가 화면에 보이기 시작/끝 (상태 표시줄 항목 숨기기) */
+        default void onShown(boolean shown) {
+        }
     }
 
-    private static final int MODE_NONE = 0, MODE_NOTI = 1, MODE_RES = 2, MODE_MUSIC = 3;
+    /** 표시 규칙 중 아일랜드 안에서 처리하는 것 */
+    static final class Rules {
+        boolean landNoExpand, cardSource, swipePopup = true, longPressOpen, swipeSwitch;
+        String subShow = "all";
+    }
+
+    private static final int MODE_NONE = 0, MODE_NOTI = 1, MODE_RES = 2, MODE_MUSIC = 3, MODE_FACE = 4;
     private static final int WINDOW_TYPE = 2024; // TYPE_NAVIGATION_BAR_PANEL
 
     private final Context base;
@@ -133,6 +152,9 @@ final class Island {
     private Resident res;
     private Music mus;
     private Look L = new Look();
+    private Rules R = new Rules();
+    private boolean suppressed;
+    private int avoidL = -1, avoidR = -1;
     private int durationSec = 5, cardTimeoutSec = 8, lyricSpeedDp = 40;
     private View blurTarget;
     private float blurRadiusPx;
@@ -167,6 +189,75 @@ final class Island {
         if (changed) rebuildPersistent();
     }
 
+    void setRules(Rules r) {
+        R = r;
+    }
+
+    /** 알림 센터 열림·게임 모드 등: 창은 그대로 두고 보이지 않게 + 터치 통과 */
+    void setSuppressed(boolean s) {
+        if (s == suppressed) return;
+        suppressed = s;
+        applyVisibility();
+    }
+
+    /** 상태 표시줄 아이콘 피하기: 카메라 왼쪽/오른쪽에서 가장 가까운 아이콘 경계(px, 없으면 -1) */
+    void setAvoid(int left, int right) {
+        if (left == avoidL && right == avoidR) return;
+        avoidL = left;
+        avoidR = right;
+        rebuildPersistent();
+    }
+
+    boolean isShownNow() {
+        return attached && !suppressed;
+    }
+
+    WindowInsets rootInsets() {
+        return attached ? root.getRootWindowInsets() : null;
+    }
+
+    private void applyVisibility() {
+        int v = suppressed ? View.INVISIBLE : View.VISIBLE;
+        if (root != null) root.setVisibility(v);
+        if (subRoot != null) subRoot.setVisibility(v);
+        try {
+            if (attached) {
+                touchable(lp);
+                wm.updateViewLayout(root, lp);
+            }
+            if (subAttached) {
+                touchable(subLp);
+                wm.updateViewLayout(subRoot, subLp);
+            }
+        } catch (Throwable ignored) {
+        }
+        notifyShown();
+    }
+
+    private void touchable(WindowManager.LayoutParams p) {
+        if (p == null) return;
+        if (suppressed) p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        else p.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+    }
+
+    private boolean lastShown;
+
+    private void notifyShown() {
+        boolean now = isShownNow();
+        if (now == lastShown) return;
+        lastShown = now;
+        if (listener != null) listener.onShown(now);
+    }
+
+    private boolean landscape() {
+        return base.getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    private boolean noExpand() {
+        return R.landNoExpand && landscape();
+    }
+
     void setCardTimeout(int sec) {
         cardTimeoutSec = Math.max(3, sec);
     }
@@ -193,6 +284,12 @@ final class Island {
             ensureWindow();
             main.removeCallbacks(collapseResTask);
             main.removeCallbacks(collapseNotiTask);
+            if (mode == MODE_FACE) {
+                main.removeCallbacks(faceEndTask);
+                if (faceIcon != null) faceIcon.stop();
+                faceIcon = null;
+                mode = MODE_NONE;
+            }
             boolean continuing = mode == MODE_NOTI && attached && !expanded;
             if (mode == MODE_RES || mode == MODE_MUSIC) prevPersistent = mode;
             else if (mode != MODE_NOTI) prevPersistent = MODE_NONE;
@@ -243,6 +340,7 @@ final class Island {
         try {
             ensureWindow();
             res = r;
+            if (mode == MODE_FACE) return;
             if (mode == MODE_NOTI) {
                 prevPersistent = MODE_RES;
                 return;
@@ -273,6 +371,7 @@ final class Island {
         try {
             ensureWindow();
             mus = m;
+            if (mode == MODE_FACE) return;
             if (mode == MODE_NOTI) {
                 prevPersistent = MODE_MUSIC;
                 return;
@@ -311,7 +410,19 @@ final class Island {
         wctx = base.createDisplayContext(d).createWindowContext(WINDOW_TYPE, null);
         wm = wctx.getSystemService(WindowManager.class);
 
-        root = new FrameLayout(wctx);
+        root = new FrameLayout(wctx) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent e) {
+                if (gesture(e)) {
+                    MotionEvent c = MotionEvent.obtain(e);
+                    c.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(c);
+                    c.recycle();
+                    return true;
+                }
+                return super.dispatchTouchEvent(e);
+            }
+        };
         root.setClipChildren(false);
         root.setClipToPadding(false);
         root.setOnTouchListener((v, e) -> {
@@ -382,6 +493,7 @@ final class Island {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         p.setFitInsetsTypes(0);
         p.setTitle("NotiIsland");
+        touchable(p);
         return p;
     }
 
@@ -412,6 +524,8 @@ final class Island {
         } else {
             wm.updateViewLayout(root, lp);
         }
+        root.setVisibility(suppressed ? View.INVISIBLE : View.VISIBLE);
+        notifyShown();
         if (blurTarget == content) applyBlur(content);
         if (!animate) return;
         content.setPivotY(0f);
@@ -450,6 +564,7 @@ final class Island {
             attached = false;
             expanded = false;
             root.removeAllViews();
+            notifyShown();
             resLeft = resRight = null;
             musText = null;
             musArt = null;
@@ -483,6 +598,60 @@ final class Island {
             }
             return false;
         });
+    }
+
+    private float downX, downY;
+    private boolean gestureFired, tracking;
+
+    /** 루트에서 본 제스처: 알약 좌우 밀기 → 내용 전환, 카드 아래로 밀기 → 팝업 창 */
+    private boolean gesture(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = e.getRawX();
+                downY = e.getRawY();
+                gestureFired = false;
+                tracking = true;
+                if (listener != null) listener.onTouched();
+                return false;
+            case MotionEvent.ACTION_MOVE:
+                if (gestureFired) return true;
+                if (!tracking) return false;
+                float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                if (!expanded && R.swipeSwitch && (mode == MODE_RES || mode == MODE_MUSIC)
+                        && Math.abs(dx) > dp(36) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    gestureFired = true;
+                    if (listener != null) listener.onSwipeSwitch();
+                    return true;
+                }
+                if (expanded && R.swipePopup && (mode == MODE_NOTI || mode == MODE_MUSIC)
+                        && dy > dp(56) && dy > Math.abs(dx) * 1.5f) {
+                    gestureFired = true;
+                    main.post(this::openPopup);
+                    return true;
+                }
+                return false;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                tracking = false;
+                boolean f = gestureFired;
+                gestureFired = false;
+                return f;
+            default:
+                return gestureFired;
+        }
+    }
+
+    /** 펼친 카드의 앱을 팝업(자유 창) 으로 열기 */
+    private void openPopup() {
+        if (mode == MODE_NOTI && cur != null) {
+            Item it = cur;
+            hide();
+            if (listener != null) listener.onOpened(it);
+            if (it.intent != null) sendIntent(it.intent, "팝업 열기 실패: ", true);
+        } else if (mode == MODE_MUSIC && mus != null && mus.open != null) {
+            buildMusicPill(true);
+            sendIntent(mus.open, "팝업 열기 실패: ", true);
+        }
     }
 
     private void shake(View v) {
@@ -538,7 +707,16 @@ final class Island {
 
     private int maxSide(int gap) {
         int total = screenWidth() * clamp(L.maxLen, 20, 100) / 100;
-        return Math.max(dp(24), (total - gap - 2 * edge()) / 2);
+        int m = (total - gap - 2 * edge()) / 2;
+        if ((avoidL >= 0 || avoidR >= 0) && !landscape()) {
+            Rect cut = topCutout();
+            int cx = (cut != null ? cut.centerX() : screenWidth() / 2) + dp(L.xOff);
+            int half = Integer.MAX_VALUE;
+            if (avoidL >= 0) half = Math.min(half, cx - avoidL);
+            if (avoidR >= 0) half = Math.min(half, avoidR - cx);
+            m = Math.min(m, half - dp(4) - gap / 2 - edge());
+        }
+        return Math.max(dp(24), m);
     }
 
     private int minSide(int gap) {
@@ -794,7 +972,10 @@ final class Island {
     // ======================================================================
 
     private void showSub(int pillH) {
-        if (prevPersistent == MODE_NONE || expanded) {
+        boolean allowed = "all".equals(R.subShow)
+                || ("music".equals(R.subShow) && prevPersistent == MODE_MUSIC)
+                || ("res".equals(R.subShow) && prevPersistent == MODE_RES);
+        if (prevPersistent == MODE_NONE || expanded || !allowed) {
             removeSub();
             return;
         }
@@ -895,11 +1076,16 @@ final class Island {
 
         LinearLayout row = pillRow(pillH);
         addCells(row, iconCell(cur.icon, null, pillH, L.iconShape), notiText, side, gap, pillH, L.passCam);
-        row.setOnClickListener(v -> expandNoti());
-        row.setOnLongClickListener(v -> {
-            open();
-            return true;
+        row.setOnClickListener(v -> {
+            if (noExpand()) open();
+            else expandNoti();
         });
+        if (R.longPressOpen) {
+            row.setOnLongClickListener(v -> {
+                open();
+                return true;
+            });
+        }
 
         placePill(cut, pillH);
         if (!loggedGeometry) {
@@ -929,7 +1115,8 @@ final class Island {
         addCells(row, iconCell(cur.icon, null, pillH, L.iconShape), otpText, side, gap, pillH, false);
         row.setOnClickListener(v -> copyOtp());
         row.setOnLongClickListener(v -> {
-            expandNoti();
+            if (R.longPressOpen) open();
+            else if (!noExpand()) expandNoti();
             return true;
         });
         placePill(cut, pillH);
@@ -1009,7 +1196,7 @@ final class Island {
         LinearLayout titles = new LinearLayout(wctx);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(12), 0, 0, 0);
-        titles.addView(text(cur.label, 11.5f, 0xFFAAAAAA, false, 1));
+        if (R.cardSource) titles.addView(text(cur.label, 11.5f, 0xFFAAAAAA, false, 1));
         if (!TextUtils.isEmpty(cur.title)) titles.addView(text(cur.title, 15.5f, Color.WHITE, true, 1));
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(header);
@@ -1077,7 +1264,7 @@ final class Island {
                 } catch (Throwable t) {
                     XposedBridge.log(HookEntry.TAG + "앱 열기 실패: " + t);
                 }
-            } else if (res.expandable) {
+            } else if (res.expandable && !noExpand()) {
                 expandResident();
             }
         });
@@ -1205,11 +1392,16 @@ final class Island {
         musText.setColor(mus.playing ? L.textColor : 0xFF9A9A9A);
         addCells(row, artCell, musText, side, gap, pillH, L.passCam);
 
-        row.setOnClickListener(v -> expandMusic());
-        row.setOnLongClickListener(v -> {
-            openMusic();
-            return true;
+        row.setOnClickListener(v -> {
+            if (noExpand()) openMusic();
+            else expandMusic();
         });
+        if (R.longPressOpen) {
+            row.setOnLongClickListener(v -> {
+                openMusic();
+                return true;
+            });
+        }
         List<Drawable> fg = new ArrayList<>();
         if (mus.coverPillBg && mus.art != null) {
             row.setBackground(new CropDrawable(new BitmapDrawable(wctx.getResources(), mus.art)));
@@ -1379,6 +1571,98 @@ final class Island {
     }
 
     // ======================================================================
+    // 얼굴 인식
+    // ======================================================================
+
+    static final class FaceSpec {
+        boolean text = true, shake = true;
+        int okColor = 0xFF34C759;
+        int holdMs = 900;
+    }
+
+    private FaceDrawable faceIcon;
+    private TextView faceText;
+    private final Runnable faceEndTask = this::endFace;
+
+    /** state: FaceDrawable.SCAN / OK / FAIL, -1 = 중단(취소) */
+    void showFace(int state, FaceSpec f) {
+        try {
+            ensureWindow();
+            main.removeCallbacks(faceEndTask);
+            if (state < 0) {
+                if (mode == MODE_FACE && faceIcon != null && faceIcon.state() == FaceDrawable.SCAN) {
+                    main.postDelayed(faceEndTask, 250);
+                }
+                return;
+            }
+            if (mode != MODE_FACE || !attached || faceIcon == null) {
+                if (mode == MODE_RES || mode == MODE_MUSIC) prevPersistent = MODE_NONE;
+                removeSub();
+                main.removeCallbacks(hideTask);
+                main.removeCallbacks(collapseResTask);
+                mode = MODE_FACE;
+                expanded = false;
+                buildFacePill(state, f);
+            } else {
+                faceIcon.setState(state);
+                setFaceText(state, f);
+                if (state == FaceDrawable.FAIL && f.shake) shake(root.getChildAt(0));
+            }
+            if (state == FaceDrawable.OK) main.postDelayed(faceEndTask, Math.max(150, f.holdMs) + 380);
+            else if (state == FaceDrawable.FAIL) main.postDelayed(faceEndTask, 1600);
+            else main.postDelayed(faceEndTask, 8000); // 결과가 안 오면 정리
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "얼굴 인식 표시 오류: " + t);
+        }
+    }
+
+    private void setFaceText(int state, FaceSpec f) {
+        if (faceText == null) return;
+        faceText.setText(state == FaceDrawable.OK ? "잠금 해제됨"
+                : state == FaceDrawable.FAIL ? "다시 시도하세요" : "얼굴 인식 중");
+        faceText.setTextColor(state == FaceDrawable.OK ? f.okColor
+                : state == FaceDrawable.FAIL ? 0xFFFF453A : L.textColor);
+        faceText.setVisibility(f.text ? View.VISIBLE : View.INVISIBLE);
+        textTransition(faceText, "fade");
+    }
+
+    private void buildFacePill(int state, FaceSpec f) {
+        Rect cut = topCutout();
+        int pillH = pillH(cut);
+        int icon = iconSize(pillH);
+        int gap = camGap(cut);
+        if (faceIcon != null) faceIcon.stop();
+        faceIcon = new FaceDrawable(density(), f.okColor);
+        faceIcon.setState(state);
+        ImageView iv = new ImageView(wctx);
+        iv.setImageDrawable(faceIcon);
+        FrameLayout box = new FrameLayout(wctx);
+        box.addView(iv, new FrameLayout.LayoutParams(icon, icon, leftGravity() | Gravity.CENTER_VERTICAL));
+        faceText = pillText("", rightGravity(), pillH);
+        faceText.setTypeface(Typeface.DEFAULT_BOLD);
+        setFaceText(state, f);
+        int side = f.text ? fitSide(Math.max(icon, (int) faceText.getPaint().measureText("다시 시도하세요") + dp(6)), icon, gap)
+                : fitSide(icon, icon, gap);
+        LinearLayout row = pillRow(pillH);
+        addCells(row, box, faceText, side, gap, pillH, false);
+        placePill(cut, pillH);
+        attachOrUpdate(row, true, true);
+    }
+
+    /** 얼굴 표시 끝 → 원래(상시/음악) 내용으로 */
+    private void endFace() {
+        main.removeCallbacks(faceEndTask);
+        if (mode != MODE_FACE) return;
+        removeWindow(true, () -> {
+            if (faceIcon != null) faceIcon.stop();
+            faceIcon = null;
+            faceText = null;
+            if (mode == MODE_FACE) mode = MODE_NONE;
+            if (listener != null) listener.onIdle();
+        });
+    }
+
+    // ======================================================================
     // 배경 이미지 / GIF 불러오기
     // ======================================================================
 
@@ -1466,14 +1750,27 @@ final class Island {
     }
 
     private void sendIntent(PendingIntent pi, String errPrefix) {
+        sendIntent(pi, errPrefix, false);
+    }
+
+    private void sendIntent(PendingIntent pi, String errPrefix, boolean popup) {
         try {
-            Bundle opts = null;
+            ActivityOptions o = ActivityOptions.makeBasic();
             if (Build.VERSION.SDK_INT >= 34) {
-                ActivityOptions o = ActivityOptions.makeBasic();
                 o.setPendingIntentBackgroundActivityStartMode(
                         ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
-                opts = o.toBundle();
             }
+            if (popup) {
+                try {
+                    // 자유 창(팝업) 모드 = WINDOWING_MODE_FREEFORM(5)
+                    ActivityOptions.class.getMethod("setLaunchWindowingMode", int.class).invoke(o, 5);
+                    int w = screenWidth();
+                    o.setLaunchBounds(new Rect(w / 10, w / 3, w * 9 / 10, w / 3 + w * 4 / 3));
+                } catch (Throwable t) {
+                    XposedBridge.log(HookEntry.TAG + "팝업 창 모드 사용 불가: " + t);
+                }
+            }
+            Bundle opts = o.toBundle();
             pi.send(base, 0, null, null, null, null, opts);
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + errPrefix + t);

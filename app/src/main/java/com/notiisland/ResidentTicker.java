@@ -51,7 +51,7 @@ final class ResidentTicker {
             } catch (Throwable t) {
                 XposedBridge.log(HookEntry.TAG + "상시 갱신 오류: " + t);
             }
-            if (screenOn) main.postDelayed(this, delayMs);
+            if (running()) main.postDelayed(this, delayMs);
         }
     };
 
@@ -83,8 +83,12 @@ final class ResidentTicker {
                 } else if (Intent.ACTION_SCREEN_OFF.equals(a)) {
                     screenOn = false;
                     main.removeCallbacks(tick);
-                    island.hideResident();
-                    island.hideMusic();
+                    if (aodAllowed()) {
+                        main.postDelayed(tick, 500);
+                    } else {
+                        island.hideResident();
+                        island.hideMusic();
+                    }
                 } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
                     if (!screenOn) {
                         screenOn = true;
@@ -106,7 +110,65 @@ final class ResidentTicker {
 
     void refreshNow() {
         main.removeCallbacks(tick);
-        if (screenOn) main.post(tick);
+        if (running()) main.post(tick);
+    }
+
+    // ---------- AOD ----------
+
+    private boolean aodAllowed() {
+        try {
+            if (prefs.hasFileChanged()) prefs.reload();
+        } catch (Throwable ignored) {
+        }
+        return prefs.getBoolean("on_aod", false);
+    }
+
+    /** 화면이 AOD(저전력 표시) 상태인지 */
+    private boolean displayDoze() {
+        try {
+            android.hardware.display.DisplayManager dm =
+                    ctx.getSystemService(android.hardware.display.DisplayManager.class);
+            int st = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY).getState();
+            return st == android.view.Display.STATE_DOZE || st == android.view.Display.STATE_DOZE_SUSPEND
+                    || st == android.view.Display.STATE_ON_SUSPEND;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean running() {
+        return screenOn || (prefs.getBoolean("on_aod", false) && displayDoze());
+    }
+
+    // ---------- 자동 숨김 / 내용 전환 ----------
+
+    private long lastChangeAt = android.os.SystemClock.elapsedRealtime();
+    private String lastContentKey = "";
+    private boolean preferOther;
+
+    void touched() {
+        lastChangeAt = android.os.SystemClock.elapsedRealtime();
+    }
+
+    void swipeSwitch() {
+        preferOther = !preferOther;
+        touched();
+        refreshNow();
+    }
+
+    /** 내용 종류(곡·충전 상태 등)가 바뀌면 자동 숨김 시계를 다시 시작 */
+    private boolean idleHidden(String key, String pkg) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!key.equals(lastContentKey)) {
+            lastContentKey = key;
+            lastChangeAt = now;
+        }
+        if (!prefs.getBoolean("idle_hide", false)) return false;
+        if (pkg != null) {
+            java.util.Set<String> ex = prefs.getStringSet("apps_idle_exclude", null);
+            if (ex != null && ex.contains(pkg)) return false;
+        }
+        return now - lastChangeAt > 30_000;
     }
 
     // ---------- 수집 ----------
@@ -246,24 +308,49 @@ final class ResidentTicker {
         boolean locked = false;
         KeyguardManager km = ctx.getSystemService(KeyguardManager.class);
         if (km != null) locked = km.isKeyguardLocked();
+        boolean land = ctx.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean dozing = !screenOn;
+        if (dozing && !(prefs.getBoolean("on_aod", false) && displayDoze())) {
+            island.hideMusic();
+            island.hideResident();
+            return;
+        }
 
         boolean base = prefs.getBoolean("enabled", true)
                 && !"a".equals(prefs.getString("mode", "b"))
-                && (prefs.getBoolean("show_landscape", false)
-                || ctx.getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE)
+                && (prefs.getBoolean("show_landscape", false) || !land)
                 && (!locked || prefs.getBoolean("on_lock", false));
         applyLook();
+        IslandController.applyRules(prefs, island);
+        IslandController.updateSuppression();
         island.setLyricSpeed(40 * prefs.getInt("lyric_speed_pct", 100) / 100);
-        island.setCardTimeout(prefs.getInt("card_timeout", 8));
+        if (prefs.getBoolean("avoid_sb_icons", true) && !land) {
+            int[] lr = IslandController.statusBarBounds();
+            island.setAvoid(lr[0], lr[1]);
+        } else {
+            island.setAvoid(-1, -1);
+        }
+        IslandController.applyStatusBar(island.isShownNow());
+        String fg = prefs.getBoolean("hide_source_fg", true) ? IslandController.foreground() : null;
 
         // 1) 음악
         Island.Music m = null;
         if (base && music != null && prefs.getBoolean("music_enabled", false)) {
             boolean lyric = prefs.getBoolean("lyric_enabled", true) && prefs.getBoolean("src_superlyric", true);
-            m = music.snapshot(lyric, prefs.getString("lyric_lang", "orig"),
-                    prefs.getInt("music_linger", 60) * 1000L);
+            long linger = prefs.getBoolean("music_stay", false) ? prefs.getInt("music_linger", 60) * 1000L : 2000L;
+            m = music.snapshot(lyric, prefs.getString("lyric_lang", "orig"), linger);
+            if (m != null && m.pkg != null && m.pkg.equals(fg)) m = null; // 음악 앱을 열어 둔 상태
         }
-        if (m != null) {
+        boolean otherAvailable = base && ((charging() && prefs.getBoolean("chg_enabled", false))
+                || (prefs.getBoolean("res_enabled", false) && (!locked || prefs.getBoolean("res_lock", false))));
+        if (m == null || !otherAvailable) preferOther = false;
+        if (m != null && !preferOther) {
+            if (idleHidden("m:" + m.title, m.pkg)) {
+                delayMs = 1000;
+                island.hideMusic();
+                island.hideResident();
+                return;
+            }
             m.lyricOnPill = prefs.getBoolean("lyric_main", true);
             m.fallbackTitle = prefs.getBoolean("lyric_fallback", true);
             m.lyricOnCard = prefs.getBoolean("lyric_card", true);
@@ -271,16 +358,22 @@ final class ResidentTicker {
             m.coverCardBg = prefs.getBoolean("cover_card_bg", false);
             m.circleCover = "circle".equals(prefs.getString("cover_shape", "round"));
             m.ring = prefs.getBoolean("music_ring", false);
-            delayMs = 250;
+            delayMs = dozing ? 1000 : 250;
             island.showMusic(m);
             return;
         }
+        island.hideMusic(); // 음악 없음, 또는 좌우 밀기로 상시 내용 선택
 
         Date now = new Date();
         sampleNet();
 
         // 2) 상시 충전
         if (base && charging() && prefs.getBoolean("chg_enabled", false)) {
+            if (idleHidden("c", null)) {
+                delayMs = 1000;
+                island.hideResident();
+                return;
+            }
             Island.Resident r = new Island.Resident();
             String lt = text(prefs.getString("chg_left", "chgstate"), now);
             String rt = text(prefs.getString("chg_right", "battery"), now);
@@ -299,7 +392,7 @@ final class ResidentTicker {
             r.network = "";
             r.progress = prefs.getBoolean("chg_progress", true) ? Math.max(0, level) : -1;
             r.expandable = prefs.getBoolean("chg_expand", true);
-            delayMs = Math.max(1, prefs.getInt("chg_interval", 2)) * 1000L;
+            delayMs = Math.max(dozing ? 5 : 1, prefs.getInt("chg_interval", 2)) * 1000L;
             island.showResident(r);
             return;
         }
@@ -310,6 +403,11 @@ final class ResidentTicker {
         if (!want) {
             delayMs = 1000;
             island.hideMusic();
+            island.hideResident();
+            return;
+        }
+        if (idleHidden("s", null)) {
+            delayMs = 1000;
             island.hideResident();
             return;
         }
@@ -331,7 +429,7 @@ final class ResidentTicker {
             r.tap = new Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI.buildUpon()
                     .appendPath("time").appendPath(String.valueOf(System.currentTimeMillis())).build());
         }
-        delayMs = Math.max(1, prefs.getInt("res_interval", 1)) * 1000L;
+        delayMs = Math.max(dozing ? 5 : 1, prefs.getInt("res_interval", 1)) * 1000L;
         island.showResident(r);
     }
 }

@@ -83,29 +83,39 @@ final class Ui {
         return t;
     }
 
-    /** 큰 제목 + (선택) 둥근 뒤로 가기 버튼 */
+    private TextView circleButton(String glyph, float sp, Runnable action) {
+        TextView b = tv(glyph, sp, text);
+        b.setGravity(Gravity.CENTER);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(card);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), circle, null));
+        b.setElevation(dp(3));
+        b.setOnClickListener(v -> action.run());
+        return b;
+    }
+
+    /** 위: 둥근 ← 와 ? 버튼, 아래: 큰 굵은 제목 */
     View header(String title, Runnable back) {
-        LinearLayout h = new LinearLayout(c);
-        h.setOrientation(LinearLayout.HORIZONTAL);
-        h.setGravity(Gravity.CENTER_VERTICAL);
-        h.setPadding(dp(20), dp(18), dp(20), dp(6));
-        if (back != null) {
-            TextView b = tv("←", 24, text);
-            b.setGravity(Gravity.CENTER);
-            GradientDrawable circle = new GradientDrawable();
-            circle.setShape(GradientDrawable.OVAL);
-            circle.setColor(card);
-            b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), circle, null));
-            b.setElevation(dp(2));
-            b.setOnClickListener(v -> back.run());
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(48), dp(48));
-            blp.setMarginEnd(dp(18));
-            h.addView(b, blp);
-        }
-        TextView t = tv(title, 30, text);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        h.addView(t);
-        return h;
+        return header(title, back, null);
+    }
+
+    View header(String title, Runnable back, Runnable help) {
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bar = new LinearLayout(c);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(18), dp(12), dp(18), 0);
+        if (back != null) bar.addView(circleButton("←", 22, back), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
+        if (help != null) bar.addView(circleButton("?", 20, help), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        col.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+        TextView t = tv(title, 36, text);
+        t.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        t.setPadding(dp(24), dp(16), dp(24), dp(8));
+        col.addView(t);
+        return col;
     }
 
     TextView caption(CharSequence s) {
@@ -115,8 +125,8 @@ final class Ui {
     }
 
     TextView section(String s) {
-        TextView t = tv(s, 15, label);
-        t.setPadding(dp(24), dp(22), dp(24), dp(10));
+        TextView t = tv(s, 13, label);
+        t.setPadding(dp(26), dp(20), dp(24), dp(8));
         return t;
     }
 
@@ -126,7 +136,7 @@ final class Ui {
         l.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable g = new GradientDrawable();
         g.setColor(card);
-        g.setCornerRadius(dp(26));
+        g.setCornerRadius(dp(22));
         l.setBackground(g);
         l.setClipToOutline(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -142,7 +152,7 @@ final class Ui {
             d.setBackgroundColor(divider);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.7f)));
-            lp.setMargins(dp(22), 0, dp(22), 0);
+            lp.setMargins(dp(20), 0, dp(20), 0);
             card.addView(d, lp);
         }
         card.addView(row);
@@ -157,27 +167,41 @@ final class Ui {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(22), dp(20), dp(22), dp(20));
-        r.setMinimumHeight(dp(72));
+        r.setPadding(dp(20), dp(15), dp(20), dp(15));
+        r.setMinimumHeight(dp(58));
         return r;
     }
 
     private LinearLayout titles(CharSequence title, CharSequence subtitle) {
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(tv(title, 18, text));
-        if (!TextUtils.isEmpty(subtitle)) {
-            TextView s = tv(subtitle, 14, sub);
-            s.setPadding(0, dp(4), 0, 0);
-            col.addView(s);
-        }
+        col.addView(tv(title, 17, text));
+        TextView s = tv(subtitle == null ? "" : subtitle, 13, sub);
+        s.setPadding(0, dp(3), 0, 0);
+        s.setVisibility(TextUtils.isEmpty(subtitle) ? View.GONE : View.VISIBLE);
+        col.addView(s);
         return col;
     }
 
     /** 제목/부제 + 오른쪽 값 + › */
     static final class NavRow {
         View view;
-        TextView value, subtitle;
+        TextView value, subtitle, chevron;
+        LinearLayout row;
+    }
+
+    /** 의존 항목처럼 흐리게 + 누름 막기 */
+    static void setRowEnabled(View row, boolean on) {
+        row.setAlpha(on ? 1f : 0.42f);
+        setEnabledDeep(row, on);
+    }
+
+    private static void setEnabledDeep(View v, boolean on) {
+        v.setEnabled(on);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) setEnabledDeep(g.getChildAt(i), on);
+        }
     }
 
     NavRow navRow(CharSequence title, CharSequence subtitle, CharSequence value,
@@ -186,71 +210,83 @@ final class Ui {
         LinearLayout col = titles(title, subtitle);
         if (accent) ((TextView) col.getChildAt(0)).setTextColor(blue);
         r.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView v = tv(value == null ? "" : value, 16, sub);
-        v.setPadding(dp(8), 0, dp(10), 0);
+        TextView v = tv(value == null ? "" : value, 15, sub);
+        v.setPadding(dp(8), 0, dp(6), 0);
         r.addView(v);
-        TextView chev = tv("›", 26, sub);
+        TextView chev = tv("›", 24, sub);
         r.addView(chev);
         r.setBackground(ripple());
         r.setOnClickListener(click);
         NavRow n = new NavRow();
         n.view = r;
         n.value = v;
-        n.subtitle = col.getChildCount() > 1 ? (TextView) col.getChildAt(1) : null;
+        n.subtitle = (TextView) col.getChildAt(1);
+        n.chevron = chev;
+        n.row = r;
         return n;
     }
 
-    /** iOS/ColorOS 스타일 파란 스위치 */
+    /** ColorOS 스타일 스위치 (얇은 테두리) */
     Switch makeSwitch() {
         Switch s = new Switch(c);
-        int border = dp(2);
+        int w = dp(52), h = dp(30);
         GradientDrawable on = new GradientDrawable();
         on.setColor(blue);
-        on.setStroke(border, dark ? 0xFF4D94FF : 0xFF0052C7);   // 켜짐: 진한 파란 테두리
-        on.setCornerRadius(dp(16));
-        on.setSize(dp(54), dp(32));
+        on.setStroke(Math.max(1, dp(1)), dark ? 0xFF4D94FF : 0xFF0057D9);
+        on.setCornerRadius(h / 2f);
+        on.setSize(w, h);
         GradientDrawable off = new GradientDrawable();
-        off.setColor(trackOff);
-        off.setStroke(border, dark ? 0xFF5A5A5F : 0xFFC4C4CA);  // 꺼짐: 회색 테두리
-        off.setCornerRadius(dp(16));
-        off.setSize(dp(54), dp(32));
+        off.setColor(dark ? 0xFF39393D : 0xFFE1E1E6);
+        off.setStroke(Math.max(1, dp(1)), dark ? 0xFF55555A : 0xFFCFCFD5);
+        off.setCornerRadius(h / 2f);
+        off.setSize(w, h);
         StateListDrawable track = new StateListDrawable();
         track.addState(new int[]{android.R.attr.state_checked}, on);
         track.addState(new int[]{}, off);
 
-        GradientDrawable knobOn = new GradientDrawable();
-        knobOn.setShape(GradientDrawable.OVAL);
-        knobOn.setColor(Color.WHITE);
-        knobOn.setSize(dp(24), dp(24));
-        GradientDrawable knobOff = new GradientDrawable();
-        knobOff.setShape(GradientDrawable.OVAL);
-        knobOff.setColor(Color.WHITE);
-        knobOff.setStroke(Math.max(1, dp(1)), dark ? 0xFF5A5A5F : 0xFFC4C4CA);
-        knobOff.setSize(dp(24), dp(24));
-        StateListDrawable knob = new StateListDrawable();
-        knob.addState(new int[]{android.R.attr.state_checked}, knobOn);
-        knob.addState(new int[]{}, knobOff);
+        GradientDrawable knob = new GradientDrawable();
+        knob.setShape(GradientDrawable.OVAL);
+        knob.setColor(Color.WHITE);
+        knob.setSize(dp(22), dp(22));
         s.setThumbDrawable(new InsetDrawable(knob, dp(4)));
         s.setTrackDrawable(track);
         s.setShowText(false);
-        s.setSwitchMinWidth(dp(54));
+        s.setSwitchMinWidth(w);
         s.setThumbTintList(null);
         s.setTrackTintList(null);
         return s;
     }
 
-    View switchRow(CharSequence title, CharSequence subtitle, boolean checked,
-                   Switch.OnCheckedChangeListener l) {
+    static final class SwitchRow {
+        View view;
+        Switch sw;
+        TextView subtitle;
+    }
+
+    SwitchRow switchRowEx(CharSequence title, CharSequence subtitle, boolean checked,
+                          Switch.OnCheckedChangeListener l) {
         LinearLayout r = rowBase();
-        r.addView(titles(title, subtitle),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout col = titles(title, subtitle);
+        r.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch s = makeSwitch();
         s.setChecked(checked);
         s.setOnCheckedChangeListener(l);
-        r.addView(s);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.setMarginStart(dp(12));
+        r.addView(s, slp);
         r.setBackground(ripple());
         r.setOnClickListener(v -> s.toggle());
-        return r;
+        SwitchRow sr = new SwitchRow();
+        sr.view = r;
+        sr.sw = s;
+        sr.subtitle = (TextView) col.getChildAt(1);
+        return sr;
+    }
+
+    View switchRow(CharSequence title, CharSequence subtitle, boolean checked,
+                   Switch.OnCheckedChangeListener l) {
+        return switchRowEx(title, subtitle, checked, l).view;
     }
 
     interface IntCallback {
@@ -260,27 +296,53 @@ final class Ui {
     View sliderRow(CharSequence title, int min, int max, int value, String unit, IntCallback done) {
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(22), dp(18), dp(22), dp(10));
+        col.setPadding(dp(20), dp(16), dp(20), dp(12));
 
+        String u = unit.isEmpty() || unit.equals("%") || unit.equals("dp") || unit.equals("sp")
+                || unit.equals("ms") ? unit : " " + unit;
         LinearLayout top = new LinearLayout(c);
         top.setOrientation(LinearLayout.HORIZONTAL);
-        top.addView(tv(title, 18, text),
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(tv(title, 17, text),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView val = tv(value + unit, 16, sub);
+        TextView val = tv(value + u, 15, sub);
         top.addView(val);
         col.addView(top);
+
+        int th = dp(18);
+        GradientDrawable trackBg = new GradientDrawable();
+        trackBg.setColor(dark ? 0xFF39393D : 0xFFE6E6EB);
+        trackBg.setCornerRadius(th / 2f);
+        GradientDrawable fill = new GradientDrawable();
+        fill.setColor(blue);
+        fill.setCornerRadius(th / 2f);
+        android.graphics.drawable.ClipDrawable clip =
+                new android.graphics.drawable.ClipDrawable(fill, Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL);
+        android.graphics.drawable.LayerDrawable prog =
+                new android.graphics.drawable.LayerDrawable(new Drawable[]{trackBg, clip});
+        prog.setId(0, android.R.id.background);
+        prog.setId(1, android.R.id.progress);
+
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(Color.WHITE);
+        thumb.setStroke(dp(3), blue);
+        thumb.setSize(dp(20), dp(20));
 
         SeekBar bar = new SeekBar(c);
         bar.setMin(min);
         bar.setMax(max);
+        bar.setProgressDrawable(prog);
+        bar.setThumb(thumb);
+        bar.setThumbOffset(0);
+        bar.setSplitTrack(false);
+        bar.setMinHeight(th);
+        bar.setMaxHeight(th);
         bar.setProgress(value);
-        bar.setProgressTintList(ColorStateList.valueOf(blue));
-        bar.setThumbTintList(ColorStateList.valueOf(blue));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(trackOff));
-        bar.setPadding(dp(4), dp(14), dp(4), dp(10));
+        bar.setPadding(dp(12), dp(8), dp(12), dp(8));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int v, boolean user) {
-                val.setText(v + unit);
+                val.setText(v + u);
             }
 
             public void onStartTrackingTouch(SeekBar s) {
@@ -290,7 +352,11 @@ final class Ui {
                 done.onValue(s.getProgress());
             }
         });
-        col.addView(bar);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(10);
+        blp.setMargins(-dp(8), dp(10), -dp(8), 0);
+        col.addView(bar, blp);
         return col;
     }
 
@@ -325,8 +391,8 @@ final class Ui {
             bar.addView(b, lp);
         }
         col.addView(bar);
-        TextView t = tv(title, 40, text);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        TextView t = tv(title, 36, text);
+        t.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         t.setPadding(dp(24), dp(18), dp(24), dp(6));
         col.addView(t);
         return col;
@@ -344,7 +410,7 @@ final class Ui {
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(36), dp(36));
         ilp.setMarginEnd(dp(18));
         r.addView(ic, ilp);
-        r.addView(tv(title, 18, text), new LinearLayout.LayoutParams(0,
+        r.addView(tv(title, 17, text), new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         r.addView(tv("›", 26, sub));
         r.setBackground(ripple());
@@ -364,13 +430,32 @@ final class Ui {
                     .setTitle(title)
                     .setSingleChoiceItems(names, checked, (d, which) -> {
                         sp.edit().putString(pref, keys[which]).apply();
-                        holder[0].value.setText(names[which] + "  ⌃⌄");
+                        holder[0].value.setText(names[which]);
                         d.dismiss();
                         if (after != null) after.run();
                     }).show();
         });
-        holder[0].value.setText(nameOf(names, keys, sp.getString(pref, def)) + "  ⌃⌄");
+        holder[0].value.setText(nameOf(names, keys, sp.getString(pref, def)));
+        upDown(holder[0]);
         return holder[0];
+    }
+
+    /** › 를 작은 ︿﹀ 두 줄로 바꿈 */
+    private void upDown(NavRow n) {
+        LinearLayout r = n.row;
+        int idx = r.indexOfChild(n.chevron);
+        r.removeView(n.chevron);
+        LinearLayout ud = new LinearLayout(c);
+        ud.setOrientation(LinearLayout.VERTICAL);
+        ud.setGravity(Gravity.CENTER);
+        TextView u = tv("︿", 10, sub);
+        TextView d = tv("﹀", 10, sub);
+        u.setIncludeFontPadding(false);
+        d.setIncludeFontPadding(false);
+        ud.addView(u);
+        ud.addView(d);
+        r.addView(ud, idx);
+        n.chevron = null;
     }
 
     static String nameOf(String[] names, String[] keys, String key) {
