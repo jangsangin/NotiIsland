@@ -24,7 +24,11 @@ public class MainActivity extends Activity {
     private Ui ui;
     private SharedPreferences sp;
     private Ui.NavRow appsRow, modeRow, listenerRow;
-    private LinearLayout drawOnlyCard;
+    private LinearLayout drawOnlyCard, residentCard;
+    private Ui.NavRow resLeftRow, resRightRow;
+
+    private static final String[] RES_KEYS = {"time", "date", "battery", "net", "none"};
+    private static final String[] RES_NAMES = {"시간", "날짜", "배터리", "네트워크 속도", "비움"};
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -52,6 +56,23 @@ public class MainActivity extends Activity {
                 v -> startActivity(new Intent(this, AppPickerActivity.class)));
         ui.addRow(c1, appsRow.view);
         page.addView(c1);
+
+        // ---- 상시 아일랜드 ----
+        page.addView(ui.section("상시 아일랜드"));
+        residentCard = ui.card();
+        ui.addRow(residentCard, ui.switchRow("상시 아일랜드 켜기",
+                "알림이 없을 때도 카메라 주변에 정보를 계속 표시 (B 방식)",
+                sp.getBoolean("res_enabled", false),
+                (b, on) -> sp.edit().putBoolean("res_enabled", on).apply()));
+        resLeftRow = ui.navRow("왼쪽 표시", null, "", false, v -> chooseResItem("res_left", "time"));
+        ui.addRow(residentCard, resLeftRow.view);
+        resRightRow = ui.navRow("오른쪽 표시", null, "", false, v -> chooseResItem("res_right", "battery"));
+        ui.addRow(residentCard, resRightRow.view);
+        ui.addRow(residentCard, ui.switchRow("충전 중에만 표시", null,
+                sp.getBoolean("res_charging_only", false),
+                (b, on) -> sp.edit().putBoolean("res_charging_only", on).apply()));
+        page.addView(residentCard);
+        page.addView(ui.caption("상시 아일랜드를 누르면 시간·배터리·네트워크 상세 카드가 펼쳐집니다. 알림이 오면 알림이 먼저 보이고 끝나면 다시 돌아옵니다."));
 
         // ---- 권한 ----
         page.addView(ui.section("권한"));
@@ -108,7 +129,30 @@ public class MainActivity extends Activity {
         appsRow.value.setText(n + "개 선택됨");
         listenerRow.value.setText(listenerGranted() ? "허용됨" : "허용 안 됨");
         modeRow.subtitle.setText(modeDesc());
-        drawOnlyCard.setAlpha(Prefs.MODE_DRAW.equals(Prefs.mode(this)) ? 1f : 0.45f);
+        boolean draw = Prefs.MODE_DRAW.equals(Prefs.mode(this));
+        drawOnlyCard.setAlpha(draw ? 1f : 0.45f);
+        residentCard.setAlpha(draw ? 1f : 0.45f);
+        resLeftRow.value.setText(resName(sp.getString("res_left", "time")));
+        resRightRow.value.setText(resName(sp.getString("res_right", "battery")));
+    }
+
+    private static String resName(String key) {
+        for (int i = 0; i < RES_KEYS.length; i++) if (RES_KEYS[i].equals(key)) return RES_NAMES[i];
+        return "비움";
+    }
+
+    private void chooseResItem(String pref, String def) {
+        String cur = sp.getString(pref, def);
+        int checked = 0;
+        for (int i = 0; i < RES_KEYS.length; i++) if (RES_KEYS[i].equals(cur)) checked = i;
+        new AlertDialog.Builder(this)
+                .setTitle(pref.equals("res_left") ? "왼쪽 표시" : "오른쪽 표시")
+                .setSingleChoiceItems(RES_NAMES, checked, (d, which) -> {
+                    sp.edit().putString(pref, RES_KEYS[which]).apply();
+                    d.dismiss();
+                    onResume();
+                })
+                .show();
     }
 
     private String versionName() {

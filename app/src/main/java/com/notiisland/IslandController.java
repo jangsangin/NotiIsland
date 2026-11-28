@@ -30,6 +30,7 @@ final class IslandController {
     private static Handler main;
     private static XSharedPreferences prefs;
     private static Island island;
+    private static ResidentTicker resident;
     private static String lastId;
     /** 같은 알림 키의 마지막 내용 — 내용이 그대로인 업데이트는 다시 띄우지 않음 */
     private static final Map<String, String> lastContent = new HashMap<>();
@@ -42,7 +43,15 @@ final class IslandController {
         app = ac != null ? ac : c;
         main = new Handler(Looper.getMainLooper());
         prefs = new XSharedPreferences(MODULE_PKG, "settings");
-        island = new Island(app, main);
+        island = new Island(app, main, () -> {
+            if (resident != null) resident.refreshNow();
+        });
+        resident = new ResidentTicker(app, main, prefs, island);
+        try {
+            resident.start();
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "상시 아일랜드 시작 실패: " + t);
+        }
         XposedBridge.log(HookEntry.TAG + "초기화 완료, 설정 파일 읽기 가능: " + prefs.getFile().canRead());
     }
 
@@ -108,11 +117,9 @@ final class IslandController {
                     sbn.getKey(), pkg, title, text,
                     !TextUtils.isEmpty(big) ? big : text,
                     n.contentIntent, loadIcon(pkg, n), loadLabel(pkg));
-            island.show(item,
-                    prefs.getInt("duration", 5),
-                    prefs.getInt("x_offset", 0),
-                    prefs.getInt("y_offset", 0),
+            island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
                     prefs.getInt("height", 32));
+            island.show(item, prefs.getInt("duration", 5));
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "알림 처리 오류: " + t);
         }

@@ -35,7 +35,12 @@ import android.widget.TextView;
 
 import de.robv.android.xposed.XposedBridge;
 
-/** 카메라 주변에 그려지는 알약 모양 아일랜드와 펼친 카드. */
+/**
+ * 카메라 주변에 그려지는 아일랜드.
+ * - 알림 모드: 앱 아이콘 | 카메라 | 제목·내용, 누르면 카드로 펼침
+ * - 상시 모드: 왼쪽 정보 | 카메라 | 오른쪽 정보 (시간·배터리 등), 누르면 상세 카드
+ * 알림이 오면 상시 표시를 잠시 덮고, 알림이 끝나면 상시 표시로 돌아간다.
+ */
 final class Island {
 
     static final class Item {
@@ -57,40 +62,77 @@ final class Island {
         }
     }
 
+    /** 상시 아일랜드에 표시할 내용 (매초 갱신) */
+    static final class Resident {
+        CharSequence left = "", right = "";
+        int leftColor = Color.WHITE, rightColor = Color.WHITE;
+        // 상세 카드용
+        CharSequence time = "", date = "", battery = "", network = "";
+    }
+
+    interface Listener {
+        /** 알림 표시가 끝나 아일랜드가 비었을 때 */
+        void onIdle();
+    }
+
+    private static final int MODE_NONE = 0, MODE_NOTI = 1, MODE_RES = 2;
+
     /** TYPE_NAVIGATION_BAR_PANEL — 시스템 UI의 화면 모서리 장식과 같은 층(상태 표시줄 위) */
     private static final int WINDOW_TYPE = 2024;
 
     private final Context base;
     private final Handler main;
+    private final Listener listener;
     private Context wctx;
     private WindowManager wm;
     private FrameLayout root;
     private WindowManager.LayoutParams lp;
     private boolean attached;
     private boolean expanded;
+    private int mode = MODE_NONE;
     private int generation;
     private Item cur;
+    private Resident res;
     private int durationSec = 5, xOffDp, yOffDp, heightDp = 32;
 
-    private final Runnable hideTask = this::hide;
+    // 상시 알약을 매초 다시 만들지 않고 글자만 바꾸기 위한 참조
+    private TextView resLeft, resRight;
+    private int resSide;
 
-    Island(Context base, Handler main) {
+    private final Runnable hideTask = this::hide;
+    private final Runnable collapseResTask = () -> {
+        if (mode == MODE_RES && expanded) buildResidentPill(true);
+    };
+
+    Island(Context base, Handler main, Listener listener) {
         this.base = base;
         this.main = main;
+        this.listener = listener;
     }
 
-    // ---------- 공개 동작 ----------
+    // ---------- 공통 설정 ----------
 
-    void show(Item item, int durationSec, int xOffDp, int yOffDp, int heightDp) {
+    void setGeometry(int xOffDp, int yOffDp, int heightDp) {
+        this.xOffDp = xOffDp;
+        this.yOffDp = yOffDp;
+        this.heightDp = clamp(heightDp, 22, 48);
+    }
+
+    boolean isShowingNotification() {
+        return mode == MODE_NOTI;
+    }
+
+    // ---------- 알림 ----------
+
+    void show(Item item, int durationSec) {
         try {
             ensureWindow();
+            main.removeCallbacks(collapseResTask);
             this.cur = item;
             this.durationSec = Math.max(2, durationSec);
-            this.xOffDp = xOffDp;
-            this.yOffDp = yOffDp;
-            this.heightDp = clamp(heightDp, 22, 48);
+            mode = MODE_NOTI;
             expanded = false;
-            buildCollapsed();
+            buildNotiPill();
             scheduleHide(this.durationSec * 1000L);
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "표시 오류: " + t);
@@ -98,32 +140,50 @@ final class Island {
     }
 
     void onRemoved(String key) {
-        if (cur != null && key != null && key.equals(cur.key)) hide();
+        if (mode == MODE_NOTI && cur != null && key != null && key.equals(cur.key)) hide();
     }
 
+    /** 알림 표시 종료 → 창 제거 후 listener.onIdle() (상시 표시 복귀) */
     void hide() {
         main.removeCallbacks(hideTask);
-        if (!attached) return;
-        final int g = ++generation;
-        View c = root.getChildCount() > 0 ? root.getChildAt(0) : null;
-        Runnable remove = () -> {
-            if (g != generation) return;
-            try {
-                wm.removeViewImmediate(root);
-            } catch (Throwable ignored) {
-            }
-            attached = false;
-            expanded = false;
-            root.removeAllViews();
+        if (mode == MODE_RES) return;
+        removeWindow(true, () -> {
             cur = null;
-        };
-        if (c == null) {
-            remove.run();
-            return;
+            mode = MODE_NONE;
+            if (listener != null) listener.onIdle();
+        });
+    }
+
+    // ---------- 상시 ----------
+
+    /** 상시 내용 표시/갱신. 알림이 떠 있는 동안에는 내용만 기억해 둔다. */
+    void showResident(Resident r) {
+        try {
+            ensureWindow();
+            res = r;
+            if (mode == MODE_NOTI) return;
+            if (mode == MODE_RES && attached) {
+                if (expanded) {
+                    updateResidentCard();
+                } else if (!updateResidentPill()) {
+                    buildResidentPill(false);
+                }
+                return;
+            }
+            mode = MODE_RES;
+            expanded = false;
+            buildResidentPill(true);
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "상시 표시 오류: " + t);
         }
-        c.animate().cancel();
-        c.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(160)
-                .setInterpolator(new DecelerateInterpolator()).withEndAction(remove).start();
+    }
+
+    void hideResident() {
+        if (mode != MODE_RES) return;
+        main.removeCallbacks(collapseResTask);
+        removeWindow(true, () -> {
+            if (mode == MODE_RES) mode = MODE_NONE;
+        });
     }
 
     // ---------- 창/화면 정보 ----------
@@ -139,7 +199,10 @@ final class Island {
         root.setClipChildren(false);
         root.setOnTouchListener((v, e) -> {
             if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
-                if (expanded) hide();
+                if (expanded) {
+                    if (mode == MODE_RES) buildResidentPill(true);
+                    else hide();
+                }
                 return true;
             }
             return false;
@@ -193,7 +256,7 @@ final class Island {
         return p;
     }
 
-    private void attachOrUpdate(View content, boolean pop) {
+    private void attachOrUpdate(View content, boolean animate, boolean pop) {
         generation++; // 진행 중인 숨김 애니메이션 취소
         root.removeAllViews();
         root.addView(content);
@@ -203,6 +266,7 @@ final class Island {
         } else {
             wm.updateViewLayout(root, lp);
         }
+        if (!animate) return;
         content.setPivotY(0f);
         content.post(() -> content.setPivotX(content.getWidth() / 2f));
         content.setAlpha(0f);
@@ -212,65 +276,58 @@ final class Island {
                 .setInterpolator(new OvershootInterpolator(1.1f)).start();
     }
 
+    private void removeWindow(boolean animate, Runnable after) {
+        if (!attached) {
+            if (after != null) after.run();
+            return;
+        }
+        final int g = ++generation;
+        View c = root.getChildCount() > 0 ? root.getChildAt(0) : null;
+        Runnable remove = () -> {
+            if (g != generation) return;
+            try {
+                wm.removeViewImmediate(root);
+            } catch (Throwable ignored) {
+            }
+            attached = false;
+            expanded = false;
+            root.removeAllViews();
+            resLeft = resRight = null;
+            if (after != null) after.run();
+        };
+        if (c == null || !animate) {
+            remove.run();
+            return;
+        }
+        c.animate().cancel();
+        c.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(160)
+                .setInterpolator(new DecelerateInterpolator()).withEndAction(remove).start();
+    }
+
     private void scheduleHide(long ms) {
         main.removeCallbacks(hideTask);
         main.postDelayed(hideTask, ms);
     }
 
-    // ---------- 접힌 상태(알약) ----------
-
     private static int clamp(int v, int lo, int hi) {
         return Math.max(lo, Math.min(hi, v));
     }
 
-    /**
-     * 카메라를 가운데 두고 좌우 대칭인 알약을 만든다.
-     * [아이콘 칸 | 카메라 칸 | 글자 칸] — 아이콘 칸과 글자 칸의 너비를 같게 해서
-     * 창을 가로 가운데 정렬만 해도 카메라 칸이 정확히 화면 중앙에 오게 한다.
-     */
-    private void buildCollapsed() {
-        Rect cut = topCutout();
+    // ---------- 알약 공통 배치 ----------
+
+    /** 카메라 칸 너비 */
+    private int camGap(Rect cut) {
+        return cut != null ? clamp(cut.width() + dp(10), dp(24), dp(56)) : dp(12);
+    }
+
+    /** 좌우 칸 최대 너비 */
+    private int maxSide(int camGap) {
+        return Math.min(dp(170), Math.max(dp(24), (screenWidth() - camGap) / 2 - dp(30)));
+    }
+
+    /** 알약 창 위치: 화면 가로 중앙(카메라가 중앙에서 멀면 카메라 쪽) */
+    private void placePill(Rect cut, int pillH) {
         int screenW = screenWidth();
-        int pillH = dp(heightDp);
-        int iconSize = pillH - dp(8);
-        int pad = dp(6);
-        int camGap = cut != null ? clamp(cut.width() + dp(10), dp(24), dp(56)) : dp(12);
-
-        TextView tv = new TextView(wctx);
-        tv.setText(summary());
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-
-        int textW = (int) Math.ceil(tv.getPaint().measureText(tv.getText().toString())) + dp(2);
-        int maxSide = Math.max(iconSize, (screenW - camGap) / 2 - pad - dp(24));
-        int side = clamp(Math.max(iconSize, textW), iconSize, Math.min(maxSide, dp(170)));
-
-        LinearLayout row = new LinearLayout(wctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(pad, 0, pad, 0);
-        row.setMinimumHeight(pillH);
-        row.setBackground(roundRect(pillH / 2f));
-
-        FrameLayout iconBox = new FrameLayout(wctx);
-        ImageView icon = new ImageView(wctx);
-        icon.setImageDrawable(cur.icon);
-        iconBox.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize,
-                Gravity.START | Gravity.CENTER_VERTICAL));
-        row.addView(iconBox, new LinearLayout.LayoutParams(side, pillH));
-        row.addView(new View(wctx), new LinearLayout.LayoutParams(camGap, 1));
-        row.addView(tv, new LinearLayout.LayoutParams(side, pillH));
-
-        row.setOnClickListener(v -> expand());
-        row.setOnLongClickListener(v -> {
-            open();
-            return true;
-        });
-
-        // 카메라가 화면 중앙 근처면 정중앙, 아니면 카메라 중심 쪽으로 이동
         int camOffset = 0;
         if (cut != null && Math.abs(cut.centerX() - screenW / 2) > screenW * 0.15f) {
             camOffset = cut.centerX() - screenW / 2;
@@ -280,13 +337,67 @@ final class Island {
         lp.x = camOffset + dp(xOffDp);
         int baseY = cut != null ? Math.max(0, cut.centerY() - pillH / 2) : dp(4);
         lp.y = baseY + dp(yOffDp);
+    }
 
+    private LinearLayout pillRow(int pillH) {
+        LinearLayout row = new LinearLayout(wctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), 0, dp(8), 0);
+        row.setMinimumHeight(pillH);
+        row.setBackground(roundRect(pillH / 2f));
+        return row;
+    }
+
+    private TextView pillText(CharSequence s, int gravity) {
+        TextView tv = new TextView(wctx);
+        tv.setText(s);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setGravity(Gravity.CENTER_VERTICAL | gravity);
+        return tv;
+    }
+
+    private int textWidth(TextView tv) {
+        return (int) Math.ceil(tv.getPaint().measureText(tv.getText().toString())) + dp(2);
+    }
+
+    // ---------- 알림 알약 / 카드 ----------
+
+    private void buildNotiPill() {
+        Rect cut = topCutout();
+        int pillH = dp(heightDp);
+        int iconSize = pillH - dp(8);
+        int gap = camGap(cut);
+
+        TextView tv = pillText(summary(), Gravity.START);
+        int side = clamp(Math.max(iconSize, textWidth(tv)), iconSize, Math.max(iconSize, maxSide(gap)));
+
+        LinearLayout row = pillRow(pillH);
+        FrameLayout iconBox = new FrameLayout(wctx);
+        ImageView icon = new ImageView(wctx);
+        icon.setImageDrawable(cur.icon);
+        iconBox.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize,
+                Gravity.START | Gravity.CENTER_VERTICAL));
+        row.addView(iconBox, new LinearLayout.LayoutParams(side, pillH));
+        row.addView(new View(wctx), new LinearLayout.LayoutParams(gap, 1));
+        row.addView(tv, new LinearLayout.LayoutParams(side, pillH));
+
+        row.setOnClickListener(v -> expandNoti());
+        row.setOnLongClickListener(v -> {
+            open();
+            return true;
+        });
+
+        placePill(cut, pillH);
         if (!loggedGeometry) {
             loggedGeometry = true;
-            XposedBridge.log(HookEntry.TAG + "화면 너비=" + screenW + " 카메라=" + cut
-                    + " 알약 높이=" + pillH + " 카메라 칸=" + camGap);
+            XposedBridge.log(HookEntry.TAG + "화면 너비=" + screenWidth() + " 카메라=" + cut
+                    + " 알약 높이=" + pillH + " 카메라 칸=" + gap);
         }
-        attachOrUpdate(row, true);
+        attachOrUpdate(row, true, true);
     }
 
     private boolean loggedGeometry;
@@ -304,19 +415,35 @@ final class Island {
         return sb;
     }
 
-    // ---------- 펼친 상태(카드) ----------
-
-    private void expand() {
-        if (cur == null) return;
-        expanded = true;
+    /** 카메라를 감싸는 카드의 위치 계산 */
+    private int[] cardGeometry() {
         Rect cut = topCutout();
         int cardY = cut != null ? Math.max(0, cut.top - dp(4)) : dp(4);
         int topPad = cut != null ? (cut.bottom - cardY) + dp(10) : dp(16);
+        return new int[]{cardY, topPad};
+    }
 
+    private LinearLayout cardBase(int topPad) {
         LinearLayout card = new LinearLayout(wctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), topPad, dp(18), dp(16));
         card.setBackground(roundRect(dp(28)));
+        return card;
+    }
+
+    private void placeCard(int cardY) {
+        lp = newParams();
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.width = screenWidth() - dp(24);
+        lp.x = dp(12);
+        lp.y = cardY;
+    }
+
+    private void expandNoti() {
+        if (cur == null) return;
+        expanded = true;
+        int[] g = cardGeometry();
+        LinearLayout card = cardBase(g[1]);
 
         LinearLayout header = new LinearLayout(wctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -329,10 +456,8 @@ final class Island {
         LinearLayout titles = new LinearLayout(wctx);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(12), 0, 0, 0);
-        TextView label = text(cur.label, 11.5f, 0xFFAAAAAA, false, 1);
-        TextView title = text(cur.title, 15.5f, Color.WHITE, true, 1);
-        titles.addView(label);
-        if (!TextUtils.isEmpty(cur.title)) titles.addView(title);
+        titles.addView(text(cur.label, 11.5f, 0xFFAAAAAA, false, 1));
+        if (!TextUtils.isEmpty(cur.title)) titles.addView(text(cur.title, 15.5f, Color.WHITE, true, 1));
         header.addView(titles, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(header);
@@ -345,17 +470,102 @@ final class Island {
         TextView hint = text("눌러서 열기", 11f, 0xFF888888, false, 1);
         hint.setPadding(0, dp(10), 0, 0);
         card.addView(hint);
-
         card.setOnClickListener(v -> open());
 
-        lp = newParams();
-        lp.gravity = Gravity.TOP | Gravity.LEFT;
-        lp.width = screenWidth() - dp(24);
-        lp.x = dp(12);
-        lp.y = cardY;
-        attachOrUpdate(card, false);
+        placeCard(g[0]);
+        attachOrUpdate(card, true, false);
         scheduleHide(Math.max(8, durationSec * 2) * 1000L);
     }
+
+    // ---------- 상시 알약 / 카드 ----------
+
+    private void buildResidentPill(boolean animate) {
+        if (res == null) return;
+        main.removeCallbacks(collapseResTask);
+        boolean wasExpanded = expanded;
+        expanded = false;
+        Rect cut = topCutout();
+        int pillH = dp(heightDp);
+        int gap = camGap(cut);
+
+        resLeft = pillText(res.left, Gravity.START);
+        resLeft.setTypeface(Typeface.DEFAULT_BOLD);
+        resLeft.setTextColor(res.leftColor);
+        resRight = pillText(res.right, Gravity.END);
+        resRight.setTypeface(Typeface.DEFAULT_BOLD);
+        resRight.setTextColor(res.rightColor);
+        resSide = sideFor(gap, pillH);
+
+        LinearLayout row = pillRow(pillH);
+        row.addView(resLeft, new LinearLayout.LayoutParams(resSide, pillH));
+        row.addView(new View(wctx), new LinearLayout.LayoutParams(gap, 1));
+        row.addView(resRight, new LinearLayout.LayoutParams(resSide, pillH));
+        row.setOnClickListener(v -> expandResident());
+
+        placePill(cut, pillH);
+        attachOrUpdate(row, animate || wasExpanded, true);
+    }
+
+    /** 좌우 글자 중 넓은 쪽에 맞춘 칸 너비 (자주 흔들리지 않게 4dp 단위로 반올림) */
+    private int sideFor(int gap, int pillH) {
+        int min = pillH - dp(8);
+        int w = Math.max(textWidth(resLeft), textWidth(resRight));
+        int step = dp(4);
+        w = ((w + step - 1) / step) * step;
+        return clamp(w, min, Math.max(min, maxSide(gap)));
+    }
+
+    /** 글자만 바꿔서 갱신. 칸 너비가 바뀌어야 하면 false */
+    private boolean updateResidentPill() {
+        if (resLeft == null || resRight == null) return false;
+        resLeft.setText(res.left);
+        resLeft.setTextColor(res.leftColor);
+        resRight.setText(res.right);
+        resRight.setTextColor(res.rightColor);
+        Rect cut = topCutout();
+        int side = sideFor(camGap(cut), dp(heightDp));
+        return side == resSide;
+    }
+
+    private TextView cardTime, cardDate, cardBattery, cardNet;
+
+    private void expandResident() {
+        if (res == null) return;
+        expanded = true;
+        int[] g = cardGeometry();
+        LinearLayout card = cardBase(g[1]);
+
+        cardTime = text(res.time, 34f, Color.WHITE, true, 1);
+        cardDate = text(res.date, 14f, 0xFFAAAAAA, false, 1);
+        card.addView(cardTime);
+        card.addView(cardDate);
+
+        LinearLayout info = new LinearLayout(wctx);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setPadding(0, dp(12), 0, 0);
+        cardBattery = text(res.battery, 15f, Color.WHITE, false, 1);
+        cardNet = text(res.network, 15f, Color.WHITE, false, 1);
+        cardNet.setPadding(0, dp(6), 0, 0);
+        info.addView(cardBattery);
+        info.addView(cardNet);
+        card.addView(info);
+        card.setOnClickListener(v -> buildResidentPill(true));
+
+        placeCard(g[0]);
+        attachOrUpdate(card, true, false);
+        main.removeCallbacks(collapseResTask);
+        main.postDelayed(collapseResTask, 8000);
+    }
+
+    private void updateResidentCard() {
+        if (cardTime == null) return;
+        cardTime.setText(res.time);
+        cardDate.setText(res.date);
+        cardBattery.setText(res.battery);
+        cardNet.setText(res.network);
+    }
+
+    // ---------- 공통 부품 ----------
 
     private TextView text(CharSequence s, float sp, int color, boolean bold, int maxLines) {
         TextView t = new TextView(wctx);
@@ -374,8 +584,6 @@ final class Island {
         g.setCornerRadius(radius);
         return g;
     }
-
-    // ---------- 알림 열기 ----------
 
     private void open() {
         Item it = cur;
