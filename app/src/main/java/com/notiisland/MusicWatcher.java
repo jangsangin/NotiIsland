@@ -202,8 +202,8 @@ final class MusicWatcher {
         boolean samePublisher = v.getPublisher() == null || v.getPublisher().equals(m.pkg);
         boolean sameTitle = m.title != null && doc.getTitle().trim().equalsIgnoreCase(m.title.toString().trim());
         if (!samePublisher && !sameTitle) return;
-        long pos = v.positionAt(now);
-        int idx = doc.indexAt(pos);
+        // 미디어 세션의 재생 위치로 현재 줄을 찾는다 (SuperLyric 4.x/5.x 공통)
+        int idx = doc.indexAt(m.position);
         if (idx < 0) return;
         Line line = doc.getLines().get(idx);
         if (TextUtils.isEmpty(line.getText())) return;

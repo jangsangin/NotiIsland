@@ -35,5 +35,5 @@ dependencies {
     // LSPosed가 제공하므로 APK에 포함하지 않음
     compileOnly 'de.robv.android.xposed:api:82'
     // 가사 수신 (SuperLyric, LGPL) — https://github.com/HChenX/SuperLyricApi
-    implementation 'com.github.HChenX:SuperLyricApi:5.0'
+    implementation 'com.github.HChenX:SuperLyricApi:4.0'
 }
