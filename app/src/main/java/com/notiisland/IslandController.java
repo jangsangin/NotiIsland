@@ -181,15 +181,19 @@ final class IslandController {
             item.actions = n.actions;
             item.noHide = !prefs.getBoolean("noti_hide_after", true) || set("apps_nohide").contains(pkg);
             item.autoExpand = otp == null && first && set("apps_autoexpand").contains(pkg);
-
-            island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
-                    prefs.getInt("height", 32));
-            island.setBackgroundSpec(prefs.getBoolean("bg_enabled", false),
-                    prefs.getLong("bg_ver", 0), prefs.getInt("bg_dim", 30));
+            applyLook(prefs, island);
             island.show(item, prefs.getInt("duration", 5), prefs.getInt("card_timeout", 8));
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "알림 처리 오류: " + t);
         }
+    }
+
+    /** 외관/레이아웃 설정과 배경 이미지를 아일랜드에 반영 */
+    static void applyLook(XSharedPreferences p, Island isl) {
+        Look look = Look.from(p);
+        isl.setLook(look);
+        boolean needImage = "image".equals(look.pillBg) || "image".equals(look.cardBg);
+        isl.setBackgroundSpec(needImage, p.getLong("bg_ver", 0), p.getInt("bg_dim", 30));
     }
 
     private static void cancel(String key) {

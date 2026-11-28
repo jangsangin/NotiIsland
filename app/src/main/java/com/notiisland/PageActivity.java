@@ -62,6 +62,7 @@ public class PageActivity extends Activity {
             case "look": buildLook(); break;
             case "layout": buildLayout(); break;
             case "rules": buildRules(); break;
+            case "position": buildPosition(); break;
             default: buildGeneral(); break;
         }
         page.addView(ui.spacer(28));
@@ -279,24 +280,139 @@ public class PageActivity extends Activity {
 
     private void buildLook() {
         title("외관");
-        LinearLayout bg = card("메인 아일랜드와 카드 배경");
-        sw(bg, "배경 이미지 사용", "이미지나 움직이는 GIF", "bg_enabled", false);
-        Ui.NavRow pick = ui.navRow("배경 선택", "갤러리에서 선택", "", false, v -> pickBackground());
+        String[] shapeN = {"둥근 사각형", "원형", "원본"};
+        String[] shapeK = {"round", "circle", "orig"};
+
+        LinearLayout ic = card("메인 아일랜드 아이콘과 글자");
+        choice(ic, "메인 아일랜드 아이콘 모양", null, shapeN, shapeK, "lk_icon_shape", "round");
+        choice(ic, "메인 아일랜드 커버와 프로필 사진 모양", null, new String[]{"둥근 사각형", "원형"},
+                new String[]{"round", "circle"}, "lk_cover_shape", "round");
+        choice(ic, "메인 아일랜드 글자 색상", null, Look.COLOR_NAMES, Look.COLOR_KEYS, "lk_text_color", "white");
+
+        LinearLayout bg = card("메인 아일랜드 배경");
+        choice(bg, "메인 아일랜드 배경", null,
+                new String[]{"검정", "단색", "배경화면 색상 따라가기", "이미지 · 동적 배경(GIF)"},
+                new String[]{"black", "color", "wallpaper", "image"}, "lk_pill_bg",
+                sp.getBoolean("bg_enabled", false) ? "image" : "black");
+        choice(bg, "단색 색상", "배경이나 카드가 「단색」일 때", Look.BG_COLOR_NAMES, Look.BG_COLOR_KEYS,
+                "lk_pill_color", "charcoal");
+        Ui.NavRow pick = ui.navRow("이미지 · GIF 선택", "메인 아일랜드와 카드가 「이미지」일 때 사용", "", false,
+                v -> pickBackground());
         onResumeHooks.add(() -> pick.value.setText(
                 new java.io.File(getFilesDir(), BgProvider.FILE_PREFIX + "island").exists() ? "선택됨" : "없음"));
         ui.addRow(bg, pick.view);
         slider(bg, "배경 어둡게", 0, 90, "bg_dim", 30, "%");
-        resetRow("bg_enabled", "bg_dim");
+
+        String[] borderN = {"없음", "기본값", "흐르는 빛", "고정 밝은 테두리"};
+        String[] borderK = {"none", "basic", "flow", "bright"};
+        LinearLayout bd = card("메인 아일랜드 테두리 효과");
+        choice(bd, "메인 아일랜드 테두리 효과", null, borderN, borderK, "lk_border", "basic");
+
+        LinearLayout sub = card("서브 아일랜드");
+        choice(sub, "서브 아일랜드 아이콘 모양", null, new String[]{"원형", "둥근 사각형"},
+                new String[]{"circle", "round"}, "lk_sub_shape", "circle");
+        choice(sub, "서브 아일랜드 색상", null, new String[]{"메인 아일랜드와 동일", "검정"},
+                new String[]{"same", "black"}, "lk_sub_color", "same");
+        sw(sub, "서브 아일랜드 테두리 효과", null, "lk_sub_border", true);
+
+        LinearLayout cd = card("확장 카드 모양과 배경");
+        autoSlider(cd, "카드 모서리", "lk_card_radius_auto", "lk_card_radius", 8, 48, 28, "dp");
+        slider(cd, "카드 상단 검정 농도", 0, 100, "lk_card_top_black", 100, "%");
+        choice(cd, "배경 유형", null, new String[]{"실시간 블러", "흐림 없음", "단색", "이미지"},
+                new String[]{"blur", "black", "color", "image"}, "lk_card_bg", "blur");
+        slider(cd, "블러 정도", 1, 100, "lk_blur", 24, "");
+        slider(cd, "배경 마스크 농도", 0, 100, "lk_card_mask", 74, "%");
+
+        LinearLayout cb = card("확장 카드 테두리와 그림자");
+        choice(cb, "카드 테두리 효과", null, borderN, borderK, "lk_card_border", "basic");
+        choice(cb, "카드 그림자", null, new String[]{"없음", "표준", "진하게"},
+                new String[]{"none", "std", "strong"}, "lk_card_shadow", "std");
+
+        resetRow("lk_icon_shape", "lk_cover_shape", "lk_text_color", "lk_pill_bg", "lk_pill_color", "bg_dim",
+                "lk_border", "lk_sub_shape", "lk_sub_color", "lk_sub_border", "lk_card_radius_auto",
+                "lk_card_radius", "lk_card_top_black", "lk_card_bg", "lk_blur", "lk_card_mask",
+                "lk_card_border", "lk_card_shadow");
+    }
+
+    /** 「자동」 스위치 + 수동일 때만 보이는 슬라이더 */
+    private void autoSlider(LinearLayout c, String title, String autoKey, String valKey,
+                            int min, int max, int def, String unit) {
+        android.view.View slider = ui.sliderRow(title + " (수동)", min, max, sp.getInt(valKey, def), unit,
+                v -> sp.edit().putInt(valKey, v).apply());
+        boolean auto = sp.getBoolean(autoKey, true);
+        slider.setVisibility(auto ? android.view.View.GONE : android.view.View.VISIBLE);
+        ui.addRow(c, ui.switchRow(title, "자동", auto, (b, on) -> {
+            sp.edit().putBoolean(autoKey, on).apply();
+            slider.setVisibility(on ? android.view.View.GONE : android.view.View.VISIBLE);
+        }));
+        c.addView(slider);
     }
 
     private void buildLayout() {
         title("레이아웃과 애니메이션");
-        LinearLayout c = card("메인 아일랜드 레이아웃");
-        slider(c, "메인 아일랜드 두께", 22, 48, "height", 32, "dp");
-        LinearLayout pos = card("위치 보정");
-        slider(pos, "스타 아일랜드 좌우 위치", -100, 100, "x_offset", 0, "dp");
-        slider(pos, "스타 아일랜드 상하 위치", -20, 40, "y_offset", 0, "dp");
-        resetRow("height", "x_offset", "y_offset");
+        LinearLayout pos = card("위치");
+        ui.addRow(pos, ui.navRow("위치 보정", null, null, false, v ->
+                startActivity(new Intent(this, PageActivity.class).putExtra("page", "position"))).view);
+        ui.addRow(pos, ui.navRow("가로 화면 표시", "표시 규칙에서 설정", null, false, v ->
+                startActivity(new Intent(this, PageActivity.class).putExtra("page", "rules"))).view);
+
+        LinearLayout main = card("메인 아일랜드 레이아웃");
+        autoSlider(main, "메인 아일랜드 두께", "ly_thick_auto", "height", 20, 56, 32, "dp");
+        autoSlider(main, "글자 크기", "ly_text_auto", "ly_text_sp", 9, 18, 13, "sp");
+        autoSlider(main, "아이콘 크기", "ly_icon_auto", "ly_icon_dp", 12, 40, 24, "dp");
+        slider(main, "최소 길이", 0, 100, "ly_min_len", 0, "%");
+        slider(main, "최대 길이", 30, 100, "ly_max_len", 62, "%");
+        slider(main, "내용과 카메라 간격", 0, 30, "ly_cam_gap", 8, "dp");
+        slider(main, "내용과 가장자리 간격", 2, 30, "ly_edge", 12, "dp");
+        choice(main, "메인 아일랜드 글자 위치", null, new String[]{"각각 가운데", "양 끝", "카메라 쪽"},
+                new String[]{"center", "ends", "cam"}, "ly_text_pos", "center");
+        sw(main, "글자가 카메라 영역 통과", "흐르는 글자가 카메라 아래를 지나감", "ly_pass_cam", false);
+
+        LinearLayout sub = card("서브 아일랜드");
+        slider(sub, "서브 아일랜드 크기", 50, 150, "ly_sub_size", 100, "%");
+        slider(sub, "서브 아일랜드 간격", 0, 30, "ly_sub_gap", 8, "dp");
+
+        LinearLayout cd = card("확장 카드");
+        choice(cd, "확장 카드 위치", null, new String[]{"카메라 감싸기", "카메라 아래"},
+                new String[]{"wrap", "below"}, "ly_card_pos", "below");
+        slider(cd, "카드 여백", 0, 40, "ly_card_margin", 12, "dp");
+        slider(cd, "카드와 카메라 간격", 0, 30, "ly_card_cam_gap", 5, "dp");
+
+        LinearLayout an = card("공통 애니메이션");
+        autoSlider(an, "애니메이션 속도", "an_auto", "an_speed", 25, 300, 100, "%");
+        slider(an, "반동 강도", 0, 12, "an_bounce", 6, "dp");
+        slider(an, "글자 스크롤 속도", 25, 300, "an_text_scroll", 100, "%");
+
+        String[] transN = {"내용에 따라", "제자리 페이드", "상하 스크롤"};
+        String[] transK = {"content", "fade", "scroll"};
+        LinearLayout ma = card("메인 아일랜드 애니메이션");
+        slider(ma, "누름 크기 변화", 0, 10, "an_press", 0, "%");
+        sw(ma, "메인 아일랜드 알림 흔들림", null, "an_shake", false);
+        choice(ma, "메인 아일랜드 글자 전환", null, transN, transK, "an_text_trans", "content");
+
+        LinearLayout ca = card("확장 카드 애니메이션");
+        choice(ca, "카드 글자 전환", null, transN, transK, "an_card_text_trans", "content");
+        sw(ca, "적응형 버튼 누름", null, "an_adaptive_press", true);
+        slider(ca, "카드 펼침 속도", 25, 300, "an_expand", 90, "%");
+        slider(ca, "카드 접힘 속도", 25, 300, "an_collapse", 100, "%");
+        slider(ca, "카드 표시 시 확대", 0, 20, "an_card_zoom", 4, "%");
+        slider(ca, "카드 표시 시 내려옴", 0, 30, "an_card_drop", 4, "dp");
+
+        resetRow("ly_thick_auto", "height", "ly_text_auto", "ly_text_sp", "ly_icon_auto", "ly_icon_dp",
+                "ly_min_len", "ly_max_len", "ly_cam_gap", "ly_edge", "ly_text_pos", "ly_pass_cam",
+                "ly_sub_size", "ly_sub_gap", "ly_card_pos", "ly_card_margin", "ly_card_cam_gap",
+                "an_auto", "an_speed", "an_bounce", "an_text_scroll", "an_press", "an_shake",
+                "an_text_trans", "an_card_text_trans", "an_adaptive_press", "an_expand", "an_collapse",
+                "an_card_zoom", "an_card_drop");
+    }
+
+    private void buildPosition() {
+        title("위치 보정");
+        LinearLayout c = card("스타 아일랜드 위치");
+        slider(c, "스타 아일랜드 좌우 위치", -100, 100, "x_offset", 0, "dp");
+        slider(c, "스타 아일랜드 상하 위치", -20, 40, "y_offset", 0, "dp");
+        page.addView(ui.caption("카메라 구멍을 기준으로 자동으로 맞춘 뒤, 남는 차이만 여기서 조절하세요."));
+        resetRow("x_offset", "y_offset");
     }
 
     private void buildRules() {
@@ -406,7 +522,7 @@ public class PageActivity extends Activity {
             runOnUiThread(() -> {
                 if (done) {
                     sp.edit().putLong("bg_ver", System.currentTimeMillis())
-                            .putBoolean("bg_enabled", true).apply();
+                            .putBoolean("bg_enabled", true).putString("lk_pill_bg", "image").apply();
                     Toast.makeText(this, "배경을 적용했습니다", Toast.LENGTH_SHORT).show();
                     recreate();
                 } else {

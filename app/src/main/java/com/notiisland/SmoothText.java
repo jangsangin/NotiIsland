@@ -54,6 +54,10 @@ final class SmoothText extends View {
         }
     }
 
+    float measure(CharSequence cs) {
+        return paint.measureText(cs == null ? "" : cs.toString().replace('\n', ' '));
+    }
+
     void setBold(boolean bold) {
         paint.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
     }

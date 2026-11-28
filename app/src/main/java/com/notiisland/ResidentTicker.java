@@ -232,6 +232,10 @@ final class ResidentTicker {
         return Color.WHITE;
     }
 
+    private void applyLook() {
+        IslandController.applyLook(prefs, island);
+    }
+
     // ---------- 갱신 ----------
 
     private void update() {
@@ -248,11 +252,7 @@ final class ResidentTicker {
                 && (prefs.getBoolean("show_landscape", false)
                 || ctx.getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE)
                 && (!locked || prefs.getBoolean("on_lock", false));
-
-        island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
-                prefs.getInt("height", 32));
-        island.setBackgroundSpec(prefs.getBoolean("bg_enabled", false),
-                prefs.getLong("bg_ver", 0), prefs.getInt("bg_dim", 30));
+        applyLook();
         island.setLyricSpeed(40 * prefs.getInt("lyric_speed_pct", 100) / 100);
         island.setCardTimeout(prefs.getInt("card_timeout", 8));
 
