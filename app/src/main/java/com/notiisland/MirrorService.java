@@ -76,7 +76,7 @@ public class MirrorService extends NotificationListenerService {
         if (getPackageName().equals(sbn.getPackageName()) && CHANNEL.equals(n.getChannelId())) return;
 
         SharedPreferences sp = Prefs.get(this);
-        if (!sp.getBoolean("enabled", true)) return;
+        if (!sp.getBoolean("enabled", true) || !sp.getBoolean("noti_enabled", true)) return;
         if (!Prefs.MODE_LIVE.equals(sp.getString("mode", Prefs.MODE_DRAW))) return;
         Set<String> apps = sp.getStringSet("apps", null);
         if (apps == null || !apps.contains(sbn.getPackageName())) return;
@@ -84,7 +84,8 @@ public class MirrorService extends NotificationListenerService {
         if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
         boolean ongoing = (n.flags & (Notification.FLAG_ONGOING_EVENT
                 | Notification.FLAG_FOREGROUND_SERVICE)) != 0;
-        if (ongoing && !sp.getBoolean("ongoing", false)) return;
+        Set<String> ongoingApps = sp.getStringSet("apps_ongoing", null);
+        if (ongoing && (ongoingApps == null || !ongoingApps.contains(sbn.getPackageName()))) return;
 
         Bundle ex = n.extras;
         CharSequence title = ex.getCharSequence(Notification.EXTRA_TITLE);

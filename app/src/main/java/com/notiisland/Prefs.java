@@ -31,14 +31,22 @@ final class Prefs {
     }
 
     static Set<String> apps(Context c) {
-        return new HashSet<>(get(c).getStringSet("apps", new HashSet<>()));
+        return apps(c, "apps");
+    }
+
+    static Set<String> apps(Context c, String key) {
+        return new HashSet<>(get(c).getStringSet(key, new HashSet<>()));
     }
 
     static void setApp(Context c, String pkg, boolean on) {
-        Set<String> s = apps(c);
+        setApp(c, "apps", pkg, on);
+    }
+
+    static void setApp(Context c, String key, String pkg, boolean on) {
+        Set<String> s = apps(c, key);
         if (on) s.add(pkg);
         else s.remove(pkg);
-        get(c).edit().putStringSet("apps", s).apply();
+        get(c).edit().putStringSet(key, s).apply();
     }
 
     static String mode(Context c) {

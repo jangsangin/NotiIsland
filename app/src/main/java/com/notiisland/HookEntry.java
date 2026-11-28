@@ -3,6 +3,7 @@ package com.notiisland;
 import android.app.Application;
 import android.content.Context;
 import android.os.Message;
+import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -31,6 +32,48 @@ public class HookEntry implements IXposedHookLoadPackage {
         });
 
         if (!hookFrameworkHandler()) hookSystemUiListener(lp.classLoader);
+        hookHeadsUp(lp.classLoader);
+    }
+
+    /** 시스템 배너 차단: 상단 팝업(헤즈업) 여부를 정하는 시스템 UI 함수를 가로챈다 */
+    private void hookHeadsUp(ClassLoader cl) {
+        String[] classes = {
+                "com.android.systemui.statusbar.notification.interruption.NotificationInterruptStateProviderImpl",
+                "com.android.systemui.statusbar.notification.interruption.NotificationInterruptStateProviderWrapper",
+        };
+        boolean any = false;
+        for (String name : classes) {
+            try {
+                Class<?> c = XposedHelpers.findClass(name, cl);
+                XposedBridge.hookAllMethods(c, "shouldHeadsUp", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!(param.getResult() instanceof Boolean) || !((Boolean) param.getResult())) return;
+                        if (param.args.length == 0) return;
+                        StatusBarNotification sbn = sbnOf(param.args[0]);
+                        if (IslandController.shouldBlockBanner(sbn)) param.setResult(false);
+                    }
+                });
+                any = true;
+            } catch (Throwable ignored) {
+            }
+        }
+        XposedBridge.log(TAG + (any ? "배너 차단 후킹 완료" : "배너 차단 대상을 찾지 못함 (이 기기에서는 배너 차단이 작동하지 않을 수 있음)"));
+    }
+
+    private static StatusBarNotification sbnOf(Object entry) {
+        if (entry instanceof StatusBarNotification) return (StatusBarNotification) entry;
+        try {
+            Object o = XposedHelpers.callMethod(entry, "getSbn");
+            if (o instanceof StatusBarNotification) return (StatusBarNotification) o;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object o = XposedHelpers.getObjectField(entry, "mSbn");
+            if (o instanceof StatusBarNotification) return (StatusBarNotification) o;
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static int staticInt(Class<?> c, String name, int def) {
@@ -53,6 +96,15 @@ public class HookEntry implements IXposedHookLoadPackage {
                     try {
                         Message m = (Message) param.args[0];
                         if (m == null || m.obj == null) return;
+                        if (IslandController.listenerService == null) {
+                            try {
+                                Object outer = XposedHelpers.getSurroundingThis(param.thisObject);
+                                if (outer instanceof NotificationListenerService) {
+                                    IslandController.listenerService = (NotificationListenerService) outer;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         if (m.what != posted && m.what != removed) return;
                         Object sbn = XposedHelpers.getObjectField(m.obj, "arg1");
                         if (!(sbn instanceof StatusBarNotification)) return;
@@ -80,6 +132,9 @@ public class HookEntry implements IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(c, "onNotificationPosted", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.thisObject instanceof NotificationListenerService) {
+                        IslandController.listenerService = (NotificationListenerService) param.thisObject;
+                    }
                     if (param.args.length > 0 && param.args[0] instanceof StatusBarNotification) {
                         IslandController.onPosted((StatusBarNotification) param.args[0]);
                     }

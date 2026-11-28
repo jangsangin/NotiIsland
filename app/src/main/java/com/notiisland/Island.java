@@ -57,6 +57,10 @@ final class Island {
         final CharSequence title, text, body, label;
         final PendingIntent intent;
         final Drawable icon;
+        String otpCode;          // 인증번호 (있으면 인증번호 아일랜드)
+        boolean noHide;          // 머무는 시간이 지나도 숨기지 않음
+        boolean autoExpand;      // 바로 카드로 펼침
+        android.app.Notification.Action[] actions;
 
         Item(String key, String pkg, CharSequence title, CharSequence text, CharSequence body,
              PendingIntent intent, Drawable icon, CharSequence label) {
@@ -75,8 +79,11 @@ final class Island {
     static final class Resident {
         CharSequence left = "", right = "";
         int leftColor = Color.WHITE, rightColor = Color.WHITE;
-        // 상세 카드용
+        // 상세 카드용 (제목 / 설명 / 본문 / 주요 수치)
         CharSequence time = "", date = "", battery = "", network = "";
+        boolean expandable = true;
+        android.content.Intent tap;   // 누르면 열 화면 (null이면 카드 펼치기)
+        int progress = -1;            // 0~100 진행 막대 (-1: 없음)
     }
 
     /** 음악 아일랜드 내용 */
@@ -89,11 +96,21 @@ final class Island {
         String pkg;
         PendingIntent open;
         MediaController.TransportControls controls;
+        boolean lyricOnPill = true, lyricOnCard = true, fallbackTitle = true;
+        boolean coverPillBg, coverCardBg, circleCover, ring;
     }
 
     interface Listener {
         /** 알림 표시가 끝나 아일랜드가 비었을 때 */
         void onIdle();
+
+        /** 사용자가 알림을 열었을 때 */
+        default void onOpened(Item item) {
+        }
+
+        /** 인증번호를 복사했을 때 */
+        default void onOtpCopied(Item item) {
+        }
     }
 
     private static final int MODE_NONE = 0, MODE_NOTI = 1, MODE_RES = 2, MODE_MUSIC = 3;
@@ -114,7 +131,7 @@ final class Island {
     private int generation;
     private Item cur;
     private Resident res;
-    private int durationSec = 5, xOffDp, yOffDp, heightDp = 32;
+    private int durationSec = 5, xOffDp, yOffDp, heightDp = 32, cardTimeoutSec = 8;
 
     // 상시 알약을 매초 다시 만들지 않고 글자만 바꾸기 위한 참조
     private TextView resLeft, resRight;
@@ -141,22 +158,34 @@ final class Island {
         this.heightDp = clamp(heightDp, 22, 48);
     }
 
+    void setCardTimeout(int sec) {
+        cardTimeoutSec = Math.max(3, sec);
+    }
+
     boolean isShowingNotification() {
         return mode == MODE_NOTI;
     }
 
     // ---------- 알림 ----------
 
-    void show(Item item, int durationSec) {
+    void show(Item item, int durationSec, int cardTimeoutSec) {
         try {
             ensureWindow();
             main.removeCallbacks(collapseResTask);
             this.cur = item;
             this.durationSec = Math.max(2, durationSec);
+            this.cardTimeoutSec = Math.max(3, cardTimeoutSec);
             mode = MODE_NOTI;
             expanded = false;
+            main.removeCallbacks(hideTask);
+            if (item.otpCode != null) {
+                buildOtpPill();
+                scheduleHide(Math.max(30, this.durationSec) * 1000L);
+                return;
+            }
             buildNotiPill();
-            scheduleHide(this.durationSec * 1000L);
+            if (item.autoExpand) expandNoti();
+            else if (!item.noHide) scheduleHide(this.durationSec * 1000L);
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "표시 오류: " + t);
         }
@@ -225,6 +254,7 @@ final class Island {
                 if (expanded) {
                     if (mode == MODE_RES) buildResidentPill(true);
                     else if (mode == MODE_MUSIC) buildMusicPill(true);
+                    else if (cur != null && cur.noHide) collapseNotiTask.run();
                     else hide();
                 }
                 return true;
@@ -494,11 +524,88 @@ final class Island {
         TextView hint = text("눌러서 열기", 11f, 0xFF888888, false, 1);
         hint.setPadding(0, dp(10), 0, 0);
         card.addView(hint);
+        if (cur.otpCode != null) {
+            TextView copy = text("인증번호 " + cur.otpCode + " 복사", 15f, 0xFF0A84FF, true, 1);
+            copy.setPadding(0, dp(12), 0, 0);
+            copy.setOnClickListener(v -> copyOtp());
+            card.addView(copy);
+        }
         card.setOnClickListener(v -> open());
 
         placeCard(g[0]);
         attachOrUpdate(card, true, false);
-        scheduleHide(Math.max(8, durationSec * 2) * 1000L);
+        main.removeCallbacks(hideTask);
+        main.removeCallbacks(collapseNotiTask);
+        if (cur.noHide) main.postDelayed(collapseNotiTask, cardTimeoutSec * 1000L);
+        else scheduleHide(cardTimeoutSec * 1000L);
+    }
+
+    private final Runnable collapseNotiTask = () -> {
+        if (mode == MODE_NOTI && expanded && cur != null) {
+            expanded = false;
+            if (cur.otpCode != null) buildOtpPill();
+            else buildNotiPill();
+        }
+    };
+
+    // ---------- 인증번호 ----------
+
+    private TextView otpText;
+
+    private void buildOtpPill() {
+        Rect cut = topCutout();
+        int pillH = dp(heightDp);
+        int iconSize = pillH - dp(8);
+        int gap = camGap(cut);
+
+        otpText = pillText(cur.otpCode, Gravity.START);
+        otpText.setTypeface(Typeface.DEFAULT_BOLD);
+        otpText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        otpText.setLetterSpacing(0.08f);
+        int side = clamp(Math.max(iconSize, textWidth(otpText) + dp(30)), iconSize,
+                Math.max(iconSize, maxSide(gap)));
+
+        LinearLayout row = pillRow(pillH);
+        FrameLayout iconBox = new FrameLayout(wctx);
+        ImageView icon = new ImageView(wctx);
+        icon.setImageDrawable(cur.icon);
+        iconBox.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize,
+                Gravity.START | Gravity.CENTER_VERTICAL));
+        row.addView(iconBox, new LinearLayout.LayoutParams(side, pillH));
+        row.addView(new View(wctx), new LinearLayout.LayoutParams(gap, 1));
+        row.addView(otpText, new LinearLayout.LayoutParams(side, pillH));
+        row.setOnClickListener(v -> copyOtp());
+        row.setOnLongClickListener(v -> {
+            expandNoti();
+            return true;
+        });
+        placePill(cut, pillH);
+        attachOrUpdate(row, true, true);
+    }
+
+    private void copyOtp() {
+        Item it = cur;
+        if (it == null || it.otpCode == null) return;
+        try {
+            android.content.ClipboardManager cm = base.getSystemService(android.content.ClipboardManager.class);
+            android.content.ClipData clip = android.content.ClipData.newPlainText("인증번호", it.otpCode);
+            android.os.PersistableBundle ex = new android.os.PersistableBundle();
+            ex.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(ex);
+            cm.setPrimaryClip(clip);
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "인증번호 복사 실패: " + t);
+        }
+        if (expanded) {
+            expanded = false;
+            buildOtpPill();
+        }
+        if (otpText != null) {
+            otpText.setText("복사됨 ✓");
+            otpText.setTextColor(0xFF34C759);
+        }
+        if (listener != null) listener.onOtpCopied(it);
+        scheduleHide(1300);
     }
 
     // ---------- 상시 알약 / 카드 ----------
@@ -524,7 +631,18 @@ final class Island {
         row.addView(resLeft, new LinearLayout.LayoutParams(resSide, pillH));
         row.addView(new View(wctx), new LinearLayout.LayoutParams(gap, 1));
         row.addView(resRight, new LinearLayout.LayoutParams(resSide, pillH));
-        row.setOnClickListener(v -> expandResident());
+        row.setOnClickListener(v -> {
+            if (res.tap != null) {
+                try {
+                    base.startActivity(new android.content.Intent(res.tap)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (Throwable t) {
+                    XposedBridge.log(HookEntry.TAG + "앱 열기 실패: " + t);
+                }
+            } else if (res.expandable) {
+                expandResident();
+            }
+        });
 
         placePill(cut, pillH);
         attachOrUpdate(row, animate || wasExpanded, true);
@@ -573,13 +691,24 @@ final class Island {
         info.addView(cardBattery);
         info.addView(cardNet);
         card.addView(info);
+        cardProg = new ProgressBar(wctx, null, android.R.attr.progressBarStyleHorizontal);
+        cardProg.setMax(100);
+        cardProg.setProgressTintList(ColorStateList.valueOf(0xFF34C759));
+        cardProg.setProgressBackgroundTintList(ColorStateList.valueOf(0x44FFFFFF));
+        LinearLayout.LayoutParams cpl = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        cpl.topMargin = dp(12);
+        card.addView(cardProg, cpl);
         card.setOnClickListener(v -> buildResidentPill(true));
 
+        updateResidentCard();
         placeCard(g[0]);
         attachOrUpdate(card, true, false);
         main.removeCallbacks(collapseResTask);
-        main.postDelayed(collapseResTask, 8000);
+        main.postDelayed(collapseResTask, cardTimeoutSec * 1000L);
     }
+
+    private ProgressBar cardProg;
 
     private void updateResidentCard() {
         if (cardTime == null) return;
@@ -587,6 +716,13 @@ final class Island {
         cardDate.setText(res.date);
         cardBattery.setText(res.battery);
         cardNet.setText(res.network);
+        cardDate.setVisibility(TextUtils.isEmpty(res.date) ? View.GONE : View.VISIBLE);
+        cardBattery.setVisibility(TextUtils.isEmpty(res.battery) ? View.GONE : View.VISIBLE);
+        cardNet.setVisibility(TextUtils.isEmpty(res.network) ? View.GONE : View.VISIBLE);
+        if (cardProg != null) {
+            cardProg.setVisibility(res.progress >= 0 ? View.VISIBLE : View.GONE);
+            if (res.progress >= 0) cardProg.setProgress(res.progress);
+        }
     }
 
     // ---------- 음악 ----------
@@ -638,9 +774,18 @@ final class Island {
     private Music mus;
 
     private CharSequence musicLine() {
-        if (mus.hasLyric && !TextUtils.isEmpty(mus.line)) return mus.line;
-        if (!TextUtils.isEmpty(mus.artist)) return mus.title + " - " + mus.artist;
+        if (mus.lyricOnPill && mus.hasLyric && !TextUtils.isEmpty(mus.line)) return mus.line;
+        if (mus.fallbackTitle && !TextUtils.isEmpty(mus.artist)) return mus.title + " - " + mus.artist;
         return mus.title;
+    }
+
+    /** 커버를 배경으로 깔기 */
+    private void applyCoverBg(View v, float radius) {
+        if (mus.art == null) return;
+        v.setBackground(new CropDrawable(new android.graphics.drawable.BitmapDrawable(
+                wctx.getResources(), mus.art)));
+        roundCorners(v, radius);
+        v.setForeground(new ColorDrawable(0x88000000));
     }
 
     private void setArt(ImageView v) {
@@ -691,8 +836,28 @@ final class Island {
             openMusic();
             return true;
         });
+        if (mus.coverPillBg) applyCoverBg(row, pillH / 2f);
+        musRing = null;
+        if (mus.ring) {
+            musRing = new RingDrawable(dp(2), Color.WHITE);
+            musRing.setProgress(progressOf(mus));
+            if (mus.coverPillBg && mus.art != null) {
+                row.setForeground(new android.graphics.drawable.LayerDrawable(new Drawable[]{
+                        new ColorDrawable(0x88000000), musRing}));
+            } else {
+                row.setForeground(musRing);
+            }
+        }
+        shownCover = mus.art;
         placePill(cut, pillH);
         attachOrUpdate(row, animate || wasExpanded, true);
+    }
+
+    private RingDrawable musRing;
+    private Bitmap shownCover;
+
+    private static float progressOf(Music m) {
+        return m.duration > 0 ? Math.min(1f, m.position / (float) m.duration) : 0f;
     }
 
     private void updateMusicPill() {
@@ -702,6 +867,11 @@ final class Island {
         }
         musText.setText(musicLine()); // 바뀐 줄이면 부드럽게 전환
         musText.setColor(mus.playing ? Color.WHITE : 0xFF9A9A9A);
+        if (musRing != null) musRing.setProgress(progressOf(mus));
+        if (mus.coverPillBg && mus.art != shownCover) {
+            buildMusicPill(false);
+            return;
+        }
         Object art = mus.art != null ? mus.art : mus.appIcon;
         if (art != shownArt) setArt(musArt);
     }
@@ -734,8 +904,9 @@ final class Island {
         header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView art = new ImageView(wctx);
         art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        roundCorners(art, dp(10));
+        roundCorners(art, mus.circleCover ? dp(28) : dp(10));
         setArt(art);
+        if (mus.coverCardBg) applyCoverBg(card, dp(28));
         header.addView(art, new LinearLayout.LayoutParams(dp(56), dp(56)));
         LinearLayout titles = new LinearLayout(wctx);
         titles.setOrientation(LinearLayout.VERTICAL);
@@ -749,13 +920,14 @@ final class Island {
         header.setOnClickListener(v -> openMusic());
         card.addView(header);
 
-        cmLine = text(mus.hasLyric ? mus.line : "", 15f, Color.WHITE, false, 2);
+        cmLine = text(mus.lyricOnCard && mus.hasLyric ? mus.line : "", 15f, Color.WHITE, false, 2);
         cmLine.setPadding(0, dp(12), 0, 0);
         cmTrans = text(mus.translation, 13f, 0xFFAAAAAA, false, 2);
         card.addView(cmLine);
         card.addView(cmTrans);
-        cmLine.setVisibility(mus.hasLyric ? View.VISIBLE : View.GONE);
-        cmTrans.setVisibility(TextUtils.isEmpty(mus.translation) ? View.GONE : View.VISIBLE);
+        boolean showLyric = mus.lyricOnCard && mus.hasLyric;
+        cmLine.setVisibility(showLyric ? View.VISIBLE : View.GONE);
+        cmTrans.setVisibility(!showLyric || TextUtils.isEmpty(mus.translation) ? View.GONE : View.VISIBLE);
 
         cmProg = new ProgressBar(wctx, null, android.R.attr.progressBarStyleHorizontal);
         cmProg.setMax(1000);
@@ -797,7 +969,7 @@ final class Island {
         placeCard(g[0]);
         attachOrUpdate(card, true, false);
         main.removeCallbacks(collapseResTask);
-        main.postDelayed(collapseResTask, 10_000);
+        main.postDelayed(collapseResTask, Math.max(10, cardTimeoutSec) * 1000L);
     }
 
     private static String mmss(long ms) {
@@ -809,10 +981,11 @@ final class Island {
         if (cmTitle == null || mus == null) return;
         cmTitle.setText(mus.title);
         cmArtist.setText(mus.artist);
-        cmLine.setText(mus.hasLyric ? mus.line : "");
-        cmLine.setVisibility(mus.hasLyric ? View.VISIBLE : View.GONE);
+        boolean showLyric = mus.lyricOnCard && mus.hasLyric;
+        cmLine.setText(showLyric ? mus.line : "");
+        cmLine.setVisibility(showLyric ? View.VISIBLE : View.GONE);
         cmTrans.setText(mus.translation);
-        cmTrans.setVisibility(TextUtils.isEmpty(mus.translation) ? View.GONE : View.VISIBLE);
+        cmTrans.setVisibility(!showLyric || TextUtils.isEmpty(mus.translation) ? View.GONE : View.VISIBLE);
         cmProg.setProgress(mus.duration > 0 ? (int) (mus.position * 1000 / mus.duration) : 0);
         cmPos.setText(mmss(mus.position));
         cmDur.setText(mus.duration > 0 ? mmss(mus.duration) : "");
@@ -841,7 +1014,7 @@ final class Island {
 
     private Drawable bgInner;
     private boolean bgOn;
-    private long bgVer = -1;
+    private long bgVer = -1, bgLoading = -1, bgFailedVer = -1, bgFailedAt;
     private int bgDim = 30;
 
     /** 매 갱신마다 불러도 됨: 버전이 바뀔 때만 다시 읽는다 */
@@ -853,11 +1026,13 @@ final class Island {
             if (changed) rebuildPersistent();
             return;
         }
-        if (ver == bgVer) {
+        if (ver == bgVer || ver == bgLoading) {
             if (changed) rebuildPersistent();
             return;
         }
-        bgVer = ver;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (ver == bgFailedVer && now - bgFailedAt < 10_000) return; // 실패 후 10초마다 재시도
+        bgLoading = ver;
         new Thread(() -> {
             try {
                 ImageDecoder.Source src = ImageDecoder.createSource(
@@ -871,6 +1046,8 @@ final class Island {
                     }
                 });
                 main.post(() -> {
+                    bgVer = ver;
+                    bgLoading = -1;
                     if (bgInner instanceof AnimatedImageDrawable) ((AnimatedImageDrawable) bgInner).stop();
                     bgInner = d;
                     if (d instanceof AnimatedImageDrawable) {
@@ -881,6 +1058,11 @@ final class Island {
                 });
             } catch (Throwable t) {
                 XposedBridge.log(HookEntry.TAG + "배경 불러오기 실패: " + t);
+                main.post(() -> {
+                    bgLoading = -1;
+                    bgFailedVer = ver;
+                    bgFailedAt = android.os.SystemClock.elapsedRealtime();
+                });
             }
         }, "NotiIsland-bg").start();
     }
@@ -926,7 +1108,9 @@ final class Island {
     private void open() {
         Item it = cur;
         hide();
-        if (it == null || it.intent == null) return;
+        if (it == null) return;
+        if (listener != null) listener.onOpened(it);
+        if (it.intent == null) return;
         try {
             Bundle opts = null;
             if (Build.VERSION.SDK_INT >= 34) {

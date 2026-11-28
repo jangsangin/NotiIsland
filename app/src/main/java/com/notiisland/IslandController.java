@@ -11,6 +11,8 @@ import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Telephony;
+import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 
@@ -32,6 +34,8 @@ final class IslandController {
     private static Island island;
     private static ResidentTicker resident;
     private static String lastId;
+    /** 시스템 UI의 알림 리스너 (알림 지우기에 사용) */
+    static volatile NotificationListenerService listenerService;
     /** 같은 알림 키의 마지막 내용 — 내용이 그대로인 업데이트는 다시 띄우지 않음 */
     private static final Map<String, String> lastContent = new HashMap<>();
 
@@ -43,8 +47,22 @@ final class IslandController {
         app = ac != null ? ac : c;
         main = new Handler(Looper.getMainLooper());
         prefs = new XSharedPreferences(MODULE_PKG, "settings");
-        island = new Island(app, main, () -> {
-            if (resident != null) resident.refreshNow();
+        island = new Island(app, main, new Island.Listener() {
+            @Override
+            public void onIdle() {
+                if (resident != null) resident.refreshNow();
+            }
+
+            @Override
+            public void onOpened(Island.Item item) {
+                if (prefs.getBoolean("clear_after_open", false)) cancel(item.key);
+            }
+
+            @Override
+            public void onOtpCopied(Island.Item item) {
+                if (prefs.getBoolean("otp_mark_read", false)) markRead(item);
+                if (prefs.getBoolean("otp_clear", false)) cancel(item.key);
+            }
         });
         resident = new ResidentTicker(app, main, prefs, island, new MusicWatcher(app, main));
         try {
@@ -75,6 +93,43 @@ final class IslandController {
         }
     }
 
+    private static Set<String> set(String key) {
+        Set<String> s = prefs.getStringSet(key, Collections.emptySet());
+        return s != null ? s : Collections.emptySet();
+    }
+
+    private static boolean isOtpApp(String pkg) {
+        Set<String> otpApps = set("apps_otp");
+        if (!otpApps.isEmpty()) return otpApps.contains(pkg);
+        try {
+            return pkg.equals(Telephony.Sms.getDefaultSmsPackage(app));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String findOtp(StatusBarNotification sbn) {
+        if (!prefs.getBoolean("otp_enabled", false) || !isOtpApp(sbn.getPackageName())) return null;
+        Bundle ex = sbn.getNotification().extras;
+        return Otp.find(ex.getCharSequence(Notification.EXTRA_TITLE),
+                ex.getCharSequence(Notification.EXTRA_TEXT),
+                ex.getCharSequence(Notification.EXTRA_BIG_TEXT));
+    }
+
+    /** 시스템 배너 차단: 이 알림을 아일랜드가 맡는다면 true */
+    static boolean shouldBlockBanner(StatusBarNotification sbn) {
+        try {
+            if (prefs == null || sbn == null) return false;
+            reloadPrefs();
+            if (!prefs.getBoolean("enabled", true) || !prefs.getBoolean("block_banner", false)) return false;
+            if ("a".equals(prefs.getString("mode", "b"))) return false;
+            if (findOtp(sbn) != null) return true;
+            return prefs.getBoolean("noti_enabled", true) && set("apps").contains(sbn.getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static void handlePosted(StatusBarNotification sbn) {
         try {
             reloadPrefs();
@@ -83,14 +138,17 @@ final class IslandController {
             if ("a".equals(prefs.getString("mode", "b"))) return;
 
             String pkg = sbn.getPackageName();
-            Set<String> apps = prefs.getStringSet("apps", Collections.emptySet());
-            if (apps == null || !apps.contains(pkg)) return;
-
             Notification n = sbn.getNotification();
             if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
-            boolean ongoing = (n.flags & (Notification.FLAG_ONGOING_EVENT
-                    | Notification.FLAG_FOREGROUND_SERVICE)) != 0;
-            if (ongoing && !prefs.getBoolean("ongoing", false)) return;
+
+            String otp = findOtp(sbn);
+            if (otp == null) {
+                if (!prefs.getBoolean("noti_enabled", true)) return;
+                if (!set("apps").contains(pkg)) return;
+                boolean ongoing = (n.flags & (Notification.FLAG_ONGOING_EVENT
+                        | Notification.FLAG_FOREGROUND_SERVICE)) != 0;
+                if (ongoing && !set("apps_ongoing").contains(pkg)) return;
+            }
 
             // 같은 이벤트가 여러 리스너로 두 번 들어오는 경우 방지
             String id = sbn.getKey() + "|" + sbn.getPostTime();
@@ -104,26 +162,58 @@ final class IslandController {
             if (TextUtils.isEmpty(title) && TextUtils.isEmpty(text)) return;
 
             String content = String.valueOf(title) + "\u0000" + text;
+            boolean first = !lastContent.containsKey(sbn.getKey());
             if (content.equals(lastContent.get(sbn.getKey()))) return;
             lastContent.put(sbn.getKey(), content);
             if (lastContent.size() > 300) lastContent.clear();
 
             KeyguardManager km = app.getSystemService(KeyguardManager.class);
             if (km != null && km.isKeyguardLocked() && !prefs.getBoolean("on_lock", false)) return;
-            if (app.getResources().getConfiguration().orientation
+            if (!prefs.getBoolean("show_landscape", false)
+                    && app.getResources().getConfiguration().orientation
                     == Configuration.ORIENTATION_LANDSCAPE) return;
 
             Island.Item item = new Island.Item(
                     sbn.getKey(), pkg, title, text,
                     !TextUtils.isEmpty(big) ? big : text,
                     n.contentIntent, loadIcon(pkg, n), loadLabel(pkg));
+            item.otpCode = otp;
+            item.actions = n.actions;
+            item.noHide = !prefs.getBoolean("noti_hide_after", true) || set("apps_nohide").contains(pkg);
+            item.autoExpand = otp == null && first && set("apps_autoexpand").contains(pkg);
+
             island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
                     prefs.getInt("height", 32));
             island.setBackgroundSpec(prefs.getBoolean("bg_enabled", false),
                     prefs.getLong("bg_ver", 0), prefs.getInt("bg_dim", 30));
-            island.show(item, prefs.getInt("duration", 5));
+            island.show(item, prefs.getInt("duration", 5), prefs.getInt("card_timeout", 8));
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "알림 처리 오류: " + t);
+        }
+    }
+
+    private static void cancel(String key) {
+        NotificationListenerService s = listenerService;
+        if (s == null || key == null) return;
+        try {
+            s.cancelNotification(key);
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + "알림 지우기 실패: " + t);
+        }
+    }
+
+    private static void markRead(Island.Item item) {
+        if (item.actions == null) return;
+        for (Notification.Action a : item.actions) {
+            if (a != null && a.getSemanticAction() == Notification.Action.SEMANTIC_ACTION_MARK_AS_READ
+                    && a.actionIntent != null) {
+                try {
+                    a.actionIntent.send();
+                } catch (Throwable t) {
+                    XposedBridge.log(HookEntry.TAG + "읽음 표시 실패: " + t);
+                }
+                return;
+            }
         }
     }
 

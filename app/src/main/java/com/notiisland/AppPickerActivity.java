@@ -49,17 +49,20 @@ public class AppPickerActivity extends Activity {
     private Adapter adapter;
     private String filter = "";
     private TextView count;
+    private String key = "apps";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         ui = new Ui(this);
-        selected = Prefs.apps(this);
+        if (getIntent().getStringExtra("key") != null) key = getIntent().getStringExtra("key");
+        String title = getIntent().getStringExtra("title");
+        selected = Prefs.apps(this, key);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
 
-        root.addView(ui.header("앱 선택", this::finish));
+        root.addView(ui.header(title != null ? title : "앱 선택", this::finish));
         count = ui.caption("");
         root.addView(count);
 
@@ -116,13 +119,13 @@ public class AppPickerActivity extends Activity {
     }
 
     private void updateCount() {
-        count.setText(selected.size() + "개 선택됨 · 선택한 앱의 알림만 아일랜드에 표시됩니다");
+        count.setText(selected.size() + "개 선택됨");
     }
 
     private void toggle(String pkg, boolean on) {
         if (on) selected.add(pkg);
         else selected.remove(pkg);
-        Prefs.setApp(this, pkg, on);
+        Prefs.setApp(this, key, pkg, on);
         updateCount();
     }
 

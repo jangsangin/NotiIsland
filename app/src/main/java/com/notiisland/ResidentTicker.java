@@ -11,6 +11,8 @@ import android.net.TrafficStats;
 import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.PowerManager;
+import android.provider.AlarmClock;
+import android.provider.CalendarContract;
 import android.text.format.DateFormat;
 
 import java.text.SimpleDateFormat;
@@ -21,12 +23,10 @@ import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * 상시 아일랜드: 화면이 켜져 있는 동안 1초마다 정보를 모아 아일랜드에 넘긴다.
- * 시간·날짜·배터리·충전·네트워크 속도는 모두 공개 Android API로 읽는다.
+ * 화면이 켜져 있는 동안 주기적으로 상태를 모아 아일랜드에 넘긴다.
+ * 우선순위: (알림) > 음악 > 상시 충전 > 상시 스타
  */
 final class ResidentTicker {
-
-    static final String[] ITEMS = {"time", "date", "battery", "net", "none"};
 
     private static final int GREEN = 0xFF34C759, RED = 0xFFFF453A;
 
@@ -35,10 +35,11 @@ final class ResidentTicker {
     private final XSharedPreferences prefs;
     private final Island island;
     private final MusicWatcher music;
-    private boolean fast;
+    private final BatteryManager bm;
 
     private boolean screenOn = true;
-    private int level = -1, temp10 = 0, plugged = 0, status = 0;
+    private long delayMs = 1000;
+    private int level = -1, temp10 = 0, plugged = 0, status = 0, voltageMv = 0;
     private long lastRx = -1, lastTx = -1, lastTs;
     private long rxSpeed, txSpeed;
 
@@ -50,7 +51,7 @@ final class ResidentTicker {
             } catch (Throwable t) {
                 XposedBridge.log(HookEntry.TAG + "상시 갱신 오류: " + t);
             }
-            if (screenOn) main.postDelayed(this, fast ? 250 : 1000);
+            if (screenOn) main.postDelayed(this, delayMs);
         }
     };
 
@@ -61,6 +62,7 @@ final class ResidentTicker {
         this.prefs = prefs;
         this.island = island;
         this.music = music;
+        this.bm = ctx.getSystemService(BatteryManager.class);
     }
 
     void start() {
@@ -70,6 +72,8 @@ final class ResidentTicker {
         f.addAction(Intent.ACTION_BATTERY_CHANGED);
         f.addAction(Intent.ACTION_USER_PRESENT);
         f.addAction(Intent.ACTION_CONFIGURATION_CHANGED);
+        f.addAction(Intent.ACTION_POWER_CONNECTED);
+        f.addAction(Intent.ACTION_POWER_DISCONNECTED);
         ctx.registerReceiver(new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
@@ -85,8 +89,7 @@ final class ResidentTicker {
                     if (!screenOn) {
                         screenOn = true;
                         lastRx = -1;
-                        main.removeCallbacks(tick);
-                        main.post(tick);
+                        refreshNow();
                     }
                 } else {
                     refreshNow();
@@ -101,11 +104,12 @@ final class ResidentTicker {
         if (screenOn) main.post(tick);
     }
 
-    /** 알림 표시가 끝났을 때 등, 바로 다시 그리기 */
     void refreshNow() {
         main.removeCallbacks(tick);
         if (screenOn) main.post(tick);
     }
+
+    // ---------- 수집 ----------
 
     private void readBattery(Intent i) {
         int lv = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
@@ -114,6 +118,7 @@ final class ResidentTicker {
         temp10 = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
         plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
         status = i.getIntExtra(BatteryManager.EXTRA_STATUS, 0);
+        voltageMv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
     }
 
     private boolean charging() {
@@ -139,95 +144,194 @@ final class ResidentTicker {
         return String.format(Locale.US, "%.1f MB/s", bps / 1048576f);
     }
 
-    private void update() {
-        try {
-            if (prefs.hasFileChanged()) prefs.reload();
-        } catch (Throwable ignored) {
-        }
-        // 공통 조건: 모듈 켜짐, B 방식, 세로 화면, 잠금 화면 허용
-        boolean base = prefs.getBoolean("enabled", true)
-                && !"a".equals(prefs.getString("mode", "b"))
-                && ctx.getResources().getConfiguration().orientation
-                != Configuration.ORIENTATION_LANDSCAPE;
-        if (base) {
-            KeyguardManager km = ctx.getSystemService(KeyguardManager.class);
-            if (km != null && km.isKeyguardLocked() && !prefs.getBoolean("on_lock", false)) base = false;
-        }
-        island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
-                prefs.getInt("height", 32));
-        island.setBackgroundSpec(prefs.getBoolean("bg_enabled", false),
-                prefs.getLong("bg_ver", 0), prefs.getInt("bg_dim", 30));
-        island.setLyricSpeed(prefs.getInt("lyric_speed", 40));
-
-        // 1순위(알림 다음): 음악
-        Island.Music m = null;
-        if (base && music != null && prefs.getBoolean("music_enabled", false)) {
-            m = music.snapshot(prefs.getBoolean("lyric_enabled", true),
-                    prefs.getBoolean("lyric_translation", false));
-        }
-        fast = m != null;
-        if (m != null) {
-            island.showMusic(m);
-            return;
-        }
-
-        // 2순위: 상시 정보
-        boolean want = base && prefs.getBoolean("res_enabled", false);
-        if (want && prefs.getBoolean("res_charging_only", false) && !charging()) want = false;
-        if (!want) {
-            island.hideMusic();
-            island.hideResident();
-            return;
-        }
-
-        sampleNet();
-        Date now = new Date();
-        boolean h24 = DateFormat.is24HourFormat(ctx);
-        String time = new SimpleDateFormat(h24 ? "HH:mm" : "h:mm", Locale.KOREAN).format(now);
-        String date = new SimpleDateFormat("M월 d일 (E)", Locale.KOREAN).format(now);
-
-        Island.Resident r = new Island.Resident();
-        String leftKey = prefs.getString("res_left", "time");
-        String rightKey = prefs.getString("res_right", "battery");
-        r.left = item(leftKey, time, date);
-        r.right = item(rightKey, time, date);
-        r.leftColor = color(leftKey);
-        r.rightColor = color(rightKey);
-
-        r.time = new SimpleDateFormat(h24 ? "HH:mm:ss" : "a h:mm:ss", Locale.KOREAN).format(now);
-        r.date = new SimpleDateFormat("yyyy년 M월 d일 EEEE", Locale.KOREAN).format(now);
-        StringBuilder b = new StringBuilder("배터리 ");
-        b.append(level >= 0 ? level + "%" : "—");
-        if (charging()) {
-            b.append(status == BatteryManager.BATTERY_STATUS_FULL ? " · 완충" : " · 충전 중");
-        }
-        if (temp10 != 0) b.append(String.format(Locale.US, " · %.1f℃", temp10 / 10f));
-        r.battery = b;
-        r.network = "네트워크 ↓ " + speed(rxSpeed) + "  ↑ " + speed(txSpeed);
-
-        island.showResident(r); // 알림이 떠 있는 동안에는 내용만 기억했다가 끝나면 표시
+    /** 충전 전력(W). 기기마다 전류 단위가 달라 µA/mA를 추정해서 처리 */
+    private float powerW() {
+        if (bm == null || voltageMv <= 0) return 0f;
+        long cur = Math.abs((long) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+        if (cur == 0 || cur == Integer.MAX_VALUE) return 0f;
+        float amps = cur < 20_000 ? cur / 1000f : cur / 1_000_000f;
+        float w = amps * voltageMv / 1000f;
+        if (prefs.getBoolean("chg_dual", false)) w *= 2f;
+        return w;
     }
 
-    private CharSequence item(String key, String time, String date) {
+    private String eta() {
+        if (bm == null || !charging()) return "";
+        if (status == BatteryManager.BATTERY_STATUS_FULL || level >= 100) return "완충됨";
+        long ms = bm.computeChargeTimeRemaining();
+        if (ms <= 0) return "예상 시간 계산 중";
+        long min = Math.max(1, ms / 60000);
+        return min >= 60 ? "약 " + (min / 60) + "시간 " + (min % 60) + "분 후 완충" : "약 " + min + "분 후 완충";
+    }
+
+    private String chargeState() {
+        if (!charging()) return "충전 안 함";
+        if (status == BatteryManager.BATTERY_STATUS_FULL || level >= 100) return "완충";
+        switch (plugged) {
+            case BatteryManager.BATTERY_PLUGGED_WIRELESS:
+                return "무선 충전 중";
+            case BatteryManager.BATTERY_PLUGGED_USB:
+                return "USB 충전 중";
+            default:
+                return "충전 중";
+        }
+    }
+
+    private String text(String key, Date now) {
+        boolean h24 = DateFormat.is24HourFormat(ctx);
         switch (key) {
-            case "time":
-                return time;
-            case "date":
-                return date;
+            case "hm":
+                return new SimpleDateFormat(h24 ? "HH:mm" : "h:mm", Locale.KOREAN).format(now);
+            case "hms":
+                return new SimpleDateFormat(h24 ? "HH:mm:ss" : "h:mm:ss", Locale.KOREAN).format(now);
+            case "md":
+                return new SimpleDateFormat("M월 d일", Locale.KOREAN).format(now);
+            case "fulldate":
+                return new SimpleDateFormat("yyyy년 M월 d일 EEEE", Locale.KOREAN).format(now);
+            case "week":
+                return new SimpleDateFormat("EEEE", Locale.KOREAN).format(now);
             case "battery":
-                if (level < 0) return "";
-                return (charging() ? "⚡" : "") + level + "%";
+                return level >= 0 ? level + "%" : "";
+            case "chgstate":
+                return chargeState();
+            case "power": {
+                float w = powerW();
+                return w > 0 ? String.format(Locale.US, "%.1fW", w) : "";
+            }
+            case "eta":
+                return eta();
             case "net":
                 return "↓" + speed(rxSpeed);
+            case "temp":
+                return temp10 != 0 ? String.format(Locale.US, "%.1f℃", temp10 / 10f) : "";
             default:
                 return "";
         }
     }
 
-    private int color(String key) {
-        if (!"battery".equals(key) || level < 0) return Color.WHITE;
+    private static String icon(String key) {
+        switch (key) {
+            case "clock": return "◷";
+            case "calendar": return "▦";
+            case "battery": return "▮";
+            case "bolt": return "⚡";
+            case "net": return "⇅";
+            default: return "";
+        }
+    }
+
+    private static String join(String a, String b) {
+        if (a.isEmpty()) return b;
+        if (b.isEmpty()) return a;
+        return a + " " + b;
+    }
+
+    private int batteryColor() {
         if (charging()) return GREEN;
-        if (level <= 20) return RED;
+        if (level >= 0 && level <= 20) return RED;
         return Color.WHITE;
+    }
+
+    // ---------- 갱신 ----------
+
+    private void update() {
+        try {
+            if (prefs.hasFileChanged()) prefs.reload();
+        } catch (Throwable ignored) {
+        }
+        boolean locked = false;
+        KeyguardManager km = ctx.getSystemService(KeyguardManager.class);
+        if (km != null) locked = km.isKeyguardLocked();
+
+        boolean base = prefs.getBoolean("enabled", true)
+                && !"a".equals(prefs.getString("mode", "b"))
+                && (prefs.getBoolean("show_landscape", false)
+                || ctx.getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE)
+                && (!locked || prefs.getBoolean("on_lock", false));
+
+        island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
+                prefs.getInt("height", 32));
+        island.setBackgroundSpec(prefs.getBoolean("bg_enabled", false),
+                prefs.getLong("bg_ver", 0), prefs.getInt("bg_dim", 30));
+        island.setLyricSpeed(40 * prefs.getInt("lyric_speed_pct", 100) / 100);
+        island.setCardTimeout(prefs.getInt("card_timeout", 8));
+
+        // 1) 음악
+        Island.Music m = null;
+        if (base && music != null && prefs.getBoolean("music_enabled", false)) {
+            boolean lyric = prefs.getBoolean("lyric_enabled", true) && prefs.getBoolean("src_superlyric", true);
+            m = music.snapshot(lyric, prefs.getString("lyric_lang", "orig"),
+                    prefs.getInt("music_linger", 60) * 1000L);
+        }
+        if (m != null) {
+            m.lyricOnPill = prefs.getBoolean("lyric_main", true);
+            m.fallbackTitle = prefs.getBoolean("lyric_fallback", true);
+            m.lyricOnCard = prefs.getBoolean("lyric_card", true);
+            m.coverPillBg = prefs.getBoolean("cover_pill_bg", false);
+            m.coverCardBg = prefs.getBoolean("cover_card_bg", false);
+            m.circleCover = "circle".equals(prefs.getString("cover_shape", "round"));
+            m.ring = prefs.getBoolean("music_ring", false);
+            delayMs = 250;
+            island.showMusic(m);
+            return;
+        }
+
+        Date now = new Date();
+        sampleNet();
+
+        // 2) 상시 충전
+        if (base && charging() && prefs.getBoolean("chg_enabled", false)) {
+            Island.Resident r = new Island.Resident();
+            String lt = text(prefs.getString("chg_left", "chgstate"), now);
+            String rt = text(prefs.getString("chg_right", "battery"), now);
+            r.left = join(icon(prefs.getString("chg_left_icon", "bolt")), lt);
+            r.right = join(rt, icon(prefs.getString("chg_right_icon", "battery")));
+            r.leftColor = GREEN;
+            r.rightColor = GREEN;
+            r.time = chargeState();
+            String desc = prefs.getString("chg_card_desc", "power_eta");
+            if ("power_eta".equals(desc)) {
+                r.date = join(text("power", now), eta());
+            } else {
+                r.date = text(desc, now);
+            }
+            r.battery = text(prefs.getString("chg_value", "battery"), now);
+            r.network = "";
+            r.progress = prefs.getBoolean("chg_progress", true) ? Math.max(0, level) : -1;
+            r.expandable = prefs.getBoolean("chg_expand", true);
+            delayMs = Math.max(1, prefs.getInt("chg_interval", 2)) * 1000L;
+            island.showResident(r);
+            return;
+        }
+
+        // 3) 상시 스타
+        boolean want = base && prefs.getBoolean("res_enabled", false)
+                && (!locked || prefs.getBoolean("res_lock", false));
+        if (!want) {
+            delayMs = 1000;
+            island.hideMusic();
+            island.hideResident();
+            return;
+        }
+        String lk = prefs.getString("res_left", "none"), rk = prefs.getString("res_right", "hm");
+        Island.Resident r = new Island.Resident();
+        r.left = join(icon(prefs.getString("res_left_icon", "clock")), text(lk, now));
+        r.right = join(text(rk, now), icon(prefs.getString("res_right_icon", "none")));
+        r.leftColor = "battery".equals(lk) ? batteryColor() : Color.WHITE;
+        r.rightColor = "battery".equals(rk) ? batteryColor() : Color.WHITE;
+        r.time = text(prefs.getString("res_card_title", "hm"), now);
+        r.date = text(prefs.getString("res_card_desc", "fulldate"), now);
+        r.battery = text(prefs.getString("res_card_body", "battery"), now);
+        r.network = text(prefs.getString("res_card_value", "net"), now);
+        r.expandable = prefs.getBoolean("res_expand", true);
+        String tap = prefs.getString("res_tap", "card");
+        if ("clock".equals(tap)) {
+            r.tap = new Intent(AlarmClock.ACTION_SHOW_ALARMS);
+        } else if ("calendar".equals(tap)) {
+            r.tap = new Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI.buildUpon()
+                    .appendPath("time").appendPath(String.valueOf(System.currentTimeMillis())).build());
+        }
+        delayMs = Math.max(1, prefs.getInt("res_interval", 1)) * 1000L;
+        island.showResident(r);
     }
 }

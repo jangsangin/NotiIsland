@@ -28,8 +28,6 @@ import de.robv.android.xposed.XposedBridge;
  */
 final class MusicWatcher {
 
-    /** 일시정지 후에도 음악 아일랜드를 유지하는 시간 */
-    private static final long PAUSE_GRACE_MS = 60_000;
 
     private final Context ctx;
     private final Handler main;
@@ -158,7 +156,7 @@ final class MusicWatcher {
     }
 
     /** 지금 보여 줄 음악 정보. 보여 줄 게 없으면 null */
-    Island.Music snapshot(boolean wantLyric, boolean translation) {
+    Island.Music snapshot(boolean wantLyric, String lang, long lingerMs) {
         MediaController c = active;
         if (c == null) return null;
         PlaybackState st = c.getPlaybackState();
@@ -167,7 +165,7 @@ final class MusicWatcher {
         long now = SystemClock.elapsedRealtime();
         boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
         if (playing) lastPlayingAt = now;
-        else if (now - lastPlayingAt > PAUSE_GRACE_MS) return null;
+        else if (now - lastPlayingAt > lingerMs) return null;
 
         Island.Music m = new Island.Music();
         m.title = md.getText(MediaMetadata.METADATA_KEY_TITLE);
@@ -190,11 +188,11 @@ final class MusicWatcher {
         m.controls = c.getTransportControls();
         m.appIcon = appIcon(m.pkg);
 
-        if (wantLyric) fillLyric(m, translation, now);
+        if (wantLyric) fillLyric(m, lang);
         return m;
     }
 
-    private void fillLyric(Island.Music m, boolean translation, long now) {
+    private void fillLyric(Island.Music m, String lang) {
         LyricView v = lyricView;
         if (v == null) return;
         Lyric doc = v.getLyric();
@@ -207,8 +205,14 @@ final class MusicWatcher {
         if (idx < 0) return;
         Line line = doc.getLines().get(idx);
         if (TextUtils.isEmpty(line.getText())) return;
-        m.line = line.getText();
-        if (translation && !TextUtils.isEmpty(line.getTranslation())) m.translation = line.getTranslation();
+        String tr = line.getTranslation();
+        boolean hasTr = !TextUtils.isEmpty(tr);
+        if ("trans".equals(lang) && hasTr) {
+            m.line = tr;                       // 번역 우선
+        } else {
+            m.line = line.getText();
+            if ("both".equals(lang) && hasTr) m.translation = tr;   // 카드에서 아래 줄로
+        }
         m.hasLyric = true;
     }
 

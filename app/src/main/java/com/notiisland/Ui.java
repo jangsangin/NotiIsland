@@ -1,6 +1,9 @@
 package com.notiisland;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -295,5 +298,99 @@ final class Ui {
         View v = new View(c);
         v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(dpH)));
         return v;
+    }
+
+    // ---------- 스타 아일랜드 스타일 추가 부품 ----------
+
+    /** 홈 상단: 오른쪽 둥근 버튼들 + 큰 제목 */
+    View homeHeader(String title, String[] glyphs, Runnable[] actions) {
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bar = new LinearLayout(c);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.END);
+        bar.setPadding(dp(16), dp(10), dp(16), 0);
+        for (int i = 0; i < glyphs.length; i++) {
+            final Runnable r = actions[i];
+            TextView b = tv(glyphs[i], 22, text);
+            b.setGravity(Gravity.CENTER);
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(card);
+            b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), circle, null));
+            b.setElevation(dp(2));
+            b.setOnClickListener(v -> r.run());
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(52), dp(52));
+            lp.setMarginStart(dp(12));
+            bar.addView(b, lp);
+        }
+        col.addView(bar);
+        TextView t = tv(title, 40, text);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        t.setPadding(dp(24), dp(18), dp(24), dp(6));
+        col.addView(t);
+        return col;
+    }
+
+    /** 색 아이콘 + 제목 + › */
+    View iconRow(String glyph, int color, CharSequence title, View.OnClickListener click) {
+        LinearLayout r = rowBase();
+        TextView ic = tv(glyph, 20, Color.WHITE);
+        ic.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(10));
+        ic.setBackground(g);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        ilp.setMarginEnd(dp(18));
+        r.addView(ic, ilp);
+        r.addView(tv(title, 18, text), new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        r.addView(tv("›", 26, sub));
+        r.setBackground(ripple());
+        r.setOnClickListener(click);
+        return r;
+    }
+
+    /** 여러 값 중 하나 고르기 (값 옆에 ⌃⌄) */
+    NavRow choiceRow(CharSequence title, CharSequence subtitle, String[] names, String[] keys,
+                     SharedPreferences sp, String pref, String def, Runnable after) {
+        NavRow[] holder = new NavRow[1];
+        holder[0] = navRow(title, subtitle, nameOf(names, keys, sp.getString(pref, def)), false, v -> {
+            String cur = sp.getString(pref, def);
+            int checked = 0;
+            for (int i = 0; i < keys.length; i++) if (keys[i].equals(cur)) checked = i;
+            new AlertDialog.Builder(c)
+                    .setTitle(title)
+                    .setSingleChoiceItems(names, checked, (d, which) -> {
+                        sp.edit().putString(pref, keys[which]).apply();
+                        holder[0].value.setText(names[which] + "  ⌃⌄");
+                        d.dismiss();
+                        if (after != null) after.run();
+                    }).show();
+        });
+        holder[0].value.setText(nameOf(names, keys, sp.getString(pref, def)) + "  ⌃⌄");
+        return holder[0];
+    }
+
+    static String nameOf(String[] names, String[] keys, String key) {
+        for (int i = 0; i < keys.length; i++) if (keys[i].equals(key)) return names[i];
+        return names.length > 0 ? names[0] : "";
+    }
+
+    /** 앱 목록 선택 행 (개수 표시) */
+    NavRow appsRow(Activity a, CharSequence title, CharSequence subtitle, String key) {
+        NavRow n = navRow(title, subtitle, Prefs.apps(c, key).size() + "개", false, v -> {
+            Intent i = new Intent(a, AppPickerActivity.class)
+                    .putExtra("key", key).putExtra("title", title.toString());
+            a.startActivity(i);
+        });
+        return n;
+    }
+
+    View pending(CharSequence what) {
+        TextView t = tv(what, 14, sub);
+        t.setPadding(dp(22), dp(18), dp(22), dp(18));
+        return t;
     }
 }
