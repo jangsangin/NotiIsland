@@ -10,6 +10,9 @@ import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.ImageDecoder;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.content.res.ColorStateList;
@@ -366,7 +369,7 @@ final class Island {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(8), 0, dp(8), 0);
         row.setMinimumHeight(pillH);
-        row.setBackground(roundRect(pillH / 2f));
+        applyBg(row, pillH / 2f);
         return row;
     }
 
@@ -448,7 +451,7 @@ final class Island {
         LinearLayout card = new LinearLayout(wctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), topPad, dp(18), dp(16));
-        card.setBackground(roundRect(dp(28)));
+        applyBg(card, dp(28));
         return card;
     }
 
@@ -589,7 +592,13 @@ final class Island {
     // ---------- 음악 ----------
 
     private ImageView musArt;
-    private TextView musText;
+    private SmoothText musText;
+    private int lyricSpeedDp = 40;
+
+    void setLyricSpeed(int dp) {
+        lyricSpeedDp = clamp(dp, 10, 160);
+        if (musText != null) musText.setSpeedDp(lyricSpeedDp);
+    }
     private Object shownArt;
     private TextView cmTitle, cmArtist, cmLine, cmTrans, cmPos, cmDur;
     private ProgressBar cmProg;
@@ -672,12 +681,9 @@ final class Island {
         row.addView(artBox, new LinearLayout.LayoutParams(side, pillH));
         row.addView(new View(wctx), new LinearLayout.LayoutParams(gap, 1));
 
-        musText = pillText(musicLine(), Gravity.START);
-        musText.setEllipsize(TextUtils.TruncateAt.MARQUEE);
-        musText.setMarqueeRepeatLimit(-1);
-        musText.setHorizontallyScrolling(true);
-        musText.setSelected(true);
-        musText.setTextColor(mus.playing ? Color.WHITE : 0xFF9A9A9A);
+        musText = new SmoothText(wctx, 12.5f, lyricSpeedDp);
+        musText.setText(musicLine());
+        musText.setColor(mus.playing ? Color.WHITE : 0xFF9A9A9A);
         row.addView(musText, new LinearLayout.LayoutParams(side, pillH));
 
         row.setOnClickListener(v -> expandMusic());
@@ -694,14 +700,8 @@ final class Island {
             buildMusicPill(false);
             return;
         }
-        CharSequence line = musicLine();
-        if (!TextUtils.equals(line, musText.getText())) {
-            musText.setText(line);
-            musText.setSelected(true);
-            musText.setAlpha(0.3f);
-            musText.animate().alpha(1f).setDuration(220).start();
-        }
-        musText.setTextColor(mus.playing ? Color.WHITE : 0xFF9A9A9A);
+        musText.setText(musicLine()); // 바뀐 줄이면 부드럽게 전환
+        musText.setColor(mus.playing ? Color.WHITE : 0xFF9A9A9A);
         Object art = mus.art != null ? mus.art : mus.appIcon;
         if (art != shownArt) setArt(musArt);
     }
@@ -835,6 +835,72 @@ final class Island {
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "음악 앱 열기 실패: " + t);
         }
+    }
+
+    // ---------- 배경 (이미지 / GIF) ----------
+
+    private Drawable bgInner;
+    private boolean bgOn;
+    private long bgVer = -1;
+    private int bgDim = 30;
+
+    /** 매 갱신마다 불러도 됨: 버전이 바뀔 때만 다시 읽는다 */
+    void setBackgroundSpec(boolean on, long ver, int dimPct) {
+        bgDim = clamp(dimPct, 0, 90);
+        boolean changed = on != bgOn;
+        bgOn = on;
+        if (!on) {
+            if (changed) rebuildPersistent();
+            return;
+        }
+        if (ver == bgVer) {
+            if (changed) rebuildPersistent();
+            return;
+        }
+        bgVer = ver;
+        new Thread(() -> {
+            try {
+                ImageDecoder.Source src = ImageDecoder.createSource(
+                        base.getContentResolver(), BgProvider.uri("island"));
+                Drawable d = ImageDecoder.decodeDrawable(src, (dec, info, s) -> {
+                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                    int max = 1080;
+                    if (Math.max(w, h) > max) {
+                        float k = max / (float) Math.max(w, h);
+                        dec.setTargetSize(Math.max(1, (int) (w * k)), Math.max(1, (int) (h * k)));
+                    }
+                });
+                main.post(() -> {
+                    if (bgInner instanceof AnimatedImageDrawable) ((AnimatedImageDrawable) bgInner).stop();
+                    bgInner = d;
+                    if (d instanceof AnimatedImageDrawable) {
+                        ((AnimatedImageDrawable) d).setRepeatCount(AnimatedImageDrawable.REPEAT_INFINITE);
+                        ((AnimatedImageDrawable) d).start();
+                    }
+                    rebuildPersistent();
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(HookEntry.TAG + "배경 불러오기 실패: " + t);
+            }
+        }, "NotiIsland-bg").start();
+    }
+
+    private void applyBg(View v, float radius) {
+        if (bgOn && bgInner != null) {
+            v.setBackground(new CropDrawable(bgInner));
+            roundCorners(v, radius);
+            v.setForeground(new ColorDrawable(Color.argb(bgDim * 255 / 100, 0, 0, 0)));
+        } else {
+            v.setBackground(roundRect(radius));
+            v.setForeground(null);
+        }
+    }
+
+    /** 상시/음악 알약이 떠 있으면 새 배경으로 다시 그림 */
+    private void rebuildPersistent() {
+        if (!attached || expanded) return;
+        if (mode == MODE_RES) buildResidentPill(false);
+        else if (mode == MODE_MUSIC) buildMusicPill(false);
     }
 
     // ---------- 공통 부품 ----------

@@ -119,6 +119,8 @@ final class IslandController {
                     n.contentIntent, loadIcon(pkg, n), loadLabel(pkg));
             island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
                     prefs.getInt("height", 32));
+            island.setBackgroundSpec(prefs.getBoolean("bg_enabled", false),
+                    prefs.getLong("bg_ver", 0), prefs.getInt("bg_dim", 30));
             island.show(item, prefs.getInt("duration", 5));
         } catch (Throwable t) {
             XposedBridge.log(HookEntry.TAG + "알림 처리 오류: " + t);

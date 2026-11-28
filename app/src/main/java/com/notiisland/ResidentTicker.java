@@ -155,6 +155,9 @@ final class ResidentTicker {
         }
         island.setGeometry(prefs.getInt("x_offset", 0), prefs.getInt("y_offset", 0),
                 prefs.getInt("height", 32));
+        island.setBackgroundSpec(prefs.getBoolean("bg_enabled", false),
+                prefs.getLong("bg_ver", 0), prefs.getInt("bg_dim", 30));
+        island.setLyricSpeed(prefs.getInt("lyric_speed", 40));
 
         // 1순위(알림 다음): 음악
         Island.Music m = null;
